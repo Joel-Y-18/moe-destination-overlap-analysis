@@ -27,6 +27,15 @@ def test_parse_card_example():
     assert any("top_k" in p for p in traces.check(t, n_experts=32, top_k=8))
 
 
+def test_incomplete_final_decode_step_is_dropped():
+    truncated = CARD_EXAMPLE + [{"1": None, "2": [[9, 10]]}]  # layer 3 missing in the last step
+    t = traces.parse(truncated)
+    assert t.dropped_last_step and t.decode.shape == (2, 3, 2)
+    assert not traces.parse(CARD_EXAMPLE).dropped_last_step
+    with pytest.raises(traces.TraceFormatError):  # an incomplete step before the end is an error
+        traces.parse(CARD_EXAMPLE[:2] + [{"1": None, "2": [[9, 10]]}] + CARD_EXAMPLE[2:])
+
+
 def test_parse_rejects_inconsistent_decode():
     bad = [CARD_EXAMPLE[0], {"1": None, "2": [[1, 2, 3]], "3": [[1, 2]]}]
     with pytest.raises(traces.TraceFormatError):

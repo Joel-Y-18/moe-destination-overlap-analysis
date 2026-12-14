@@ -39,7 +39,7 @@ cache_dir = "{tmp_path / 'cache'}"
 [grid]
 models = ["qwen3-235b"]
 n_gpus = [8, 64, 128, 100]
-exclude_source = [false, true]
+exclude_source = true
 [prefill]
 tokens_per_gpu = [32]
 [decode]
@@ -52,11 +52,12 @@ batch_size = [2]
     assert len(got) == n_rows > 0
     assert {r["n_gpus"] for r in got} == {"8", "64", "128"}      # 100 does not divide 128 experts
     assert {r["layer"] for r in got} == {"1", "2", "3"}
+    assert {r["exclude_source"] for r in got} == {"True"}
 
     per = defaultdict(lambda: defaultdict(int))
     for r in got:
-        key = (r["phase"], r["n_gpus"], r["exclude_source"])
-        for f in ("tokens", "empty", "tok_any", "tok_identical", "pairs", "groups"):
+        key = (r["phase"], r["n_gpus"])
+        for f in ("tokens", "empty", "tok_within_one", "tok_identical", "tok_one_extra", "pairs", "groups"):
             per[key][f] += int(r[f])
     def full_decode_iterations(gen_lengths, slots):
         queue = [d for d in gen_lengths if d > 0]
@@ -67,9 +68,7 @@ batch_size = [2]
             active = [r - 1 if r > 1 else queue.pop(0) for r in active if r > 1 or queue]
         return iterations
 
-    for (phase, g, excl), s in per.items():
+    for (phase, g), s in per.items():
         per_layer = (prompt_total // 32) * 32 if phase == "prefill" else full_decode_iterations(gens, 2) * 2
         assert s["tokens"] + s["empty"] == per_layer * 3   # every token counted once per layer
-        assert s["tok_identical"] <= s["tok_any"] <= s["tokens"]
-        if excl == "False":
-            assert s["empty"] == 0
+        assert max(s["tok_identical"], s["tok_one_extra"]) <= s["tok_within_one"] <= s["tokens"]

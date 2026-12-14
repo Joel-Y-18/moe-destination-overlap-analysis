@@ -26,7 +26,7 @@ class Config:
     cache_dir: Path
     models: list[str]
     n_gpus: list[int]
-    exclude_source: list[bool] = field(default_factory=lambda: [False])
+    exclude_source: bool = True  # leave the source GPU out of destination sets
     prefill_tokens_per_gpu: list[int] = field(default_factory=list)
     decode_batch_size: list[int] = field(default_factory=list)
 
@@ -37,7 +37,7 @@ class Config:
         d, g = raw["data"], raw["grid"]
         return cls(
             manifest=root / d["manifest"], data_dir=root / d["data_dir"], cache_dir=root / d["cache_dir"],
-            models=list(g["models"]), n_gpus=list(g["n_gpus"]), exclude_source=list(g.get("exclude_source", [False])),
+            models=list(g["models"]), n_gpus=list(g["n_gpus"]), exclude_source=bool(g.get("exclude_source", True)),
             prefill_tokens_per_gpu=list(raw.get("prefill", {}).get("tokens_per_gpu", [])),
             decode_batch_size=list(raw.get("decode", {}).get("batch_size", [])),
         )
@@ -78,22 +78,22 @@ def run(cfg: Config, out_csv: Path, pilot_only: bool = False, limit: int | None 
                 continue
             layers = reqs[0].moe_layers
             settings = [("prefill", p) for p in cfg.prefill_tokens_per_gpu] + [("decode", b) for b in cfg.decode_batch_size]
+            excl = cfg.exclude_source
             for n_gpus in placement.valid_gpu_counts(spec.n_experts, cfg.n_gpus):
                 e2g = placement.contiguous(spec.n_experts, n_gpus)
-                for excl in cfg.exclude_source:
-                    for phase, param in settings:
-                        groups = (grouping.prefill_groups(reqs, param, n_gpus) if phase == "prefill"
-                                  else grouping.decode_groups(reqs, param, n_gpus))
-                        acc = [overlap.OverlapCounts() for _ in layers]
-                        for grp in groups:
-                            src = grp.source_gpu if excl else None
-                            for li in range(len(layers)):
-                                acc[li] = acc[li] + overlap.group_counts(
-                                    overlap.dest_bitsets(grp.experts[li], e2g, n_gpus, src))
-                        for li, counts in enumerate(acc):
-                            if counts.groups:
-                                writer.writerow([model_key, benchmark, phase, param, n_gpus, excl, int(layers[li]),
-                                                 *counts.astuple()])
-                                written += 1
+                for phase, param in settings:
+                    groups = (grouping.prefill_groups(reqs, param, n_gpus) if phase == "prefill"
+                              else grouping.decode_groups(reqs, param, n_gpus))
+                    acc = [overlap.OverlapCounts() for _ in layers]
+                    for grp in groups:
+                        src = grp.source_gpu if excl else None
+                        for li in range(len(layers)):
+                            acc[li] = acc[li] + overlap.group_counts(
+                                overlap.dest_bitsets(grp.experts[li], e2g, n_gpus, src))
+                    for li, counts in enumerate(acc):
+                        if counts.groups:
+                            writer.writerow([model_key, benchmark, phase, param, n_gpus, excl, int(layers[li]),
+                                             *counts.astuple()])
+                            written += 1
             print(f"  {model_key}/{benchmark}: {len(reqs)} requests in {time.time() - t0:.1f}s", file=sys.stderr)
     return written

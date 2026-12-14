@@ -43,6 +43,11 @@ def cmd_download(a):
                  "Accept the dataset terms with the token's account, then retry.")
 
 
+def _pct(values, q):
+    s = sorted(values)
+    return s[min(len(s) - 1, int(q * len(s)))]
+
+
 def cmd_inspect(a):
     rows = manifest.read(a.manifest, pilot_only=a.pilot_only, models=a.models)
     by_model: dict[str, list] = {}
@@ -56,21 +61,31 @@ def cmd_inspect(a):
         if not present:
             print(f"{key}: no downloaded files")
             continue
-        prompt, gen, problems, layer_counts = [], [], {}, set()
+        per_bench: dict[str, tuple[list, list]] = {}
+        problems, layer_counts, max_id, dropped = {}, set(), 0, 0
         for r in present:
             t = traces.load(a.data_dir / r.path, a.cache_dir, rel=r.path)
+            dropped += t.dropped_last_step
+            prompt, gen = per_bench.setdefault(r.benchmark, ([], []))
             prompt.append(t.prefill.shape[1])
             gen.append(t.decode.shape[1])
             layer_counts.add(len(t.moe_layers))
-            for p in traces.check(t, spec.n_experts, spec.top_k):
+            max_id = max(max_id, int(t.prefill.max(initial=0)), int(t.decode.max(initial=0)))
+            for p in traces.check(t, spec.n_experts, spec.top_k, spec.n_moe_layers):
                 problems[p] = problems.get(p, 0) + 1
-        print(f"{key}: {len(present)} requests | MoE layers {sorted(layer_counts)} | top-k {spec.top_k} | "
-              f"prompt tokens median {statistics.median(prompt):.0f} (max {max(prompt)}) | "
-              f"generated tokens median {statistics.median(gen):.0f} (max {max(gen)})")
+        print(f"\n{key}: {len(present)} requests | MoE layers {sorted(layer_counts)} | top-k {spec.top_k} | "
+              f"largest expert id {max_id} (spec: {spec.n_experts} experts)")
         for p, n in problems.items():
             print(f"   PROBLEM in {n} requests: {p}")
         if not problems:
             print("   consistent with model spec")
+        if dropped:
+            print(f"   {dropped} requests had an incomplete final decode step (dropped)")
+        print(f"   {'benchmark':<18} {'requests':>8}   prompt tokens: {'min':>5} {'median':>6} {'p90':>6} {'max':>6}"
+              f"   generated: {'median':>6} {'max':>4}")
+        for b, (prompt, gen) in sorted(per_bench.items()):
+            print(f"   {b:<18} {len(prompt):>8}   {'':>15}{min(prompt):>5} {statistics.median(prompt):>6.0f} "
+                  f"{_pct(prompt, 0.9):>6} {max(prompt):>6}   {'':>11}{statistics.median(gen):>6.0f} {max(gen):>4}")
 
 
 def cmd_run(a):

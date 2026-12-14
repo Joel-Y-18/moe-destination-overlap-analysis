@@ -30,6 +30,7 @@ class RequestTrace:
     moe_layers: np.ndarray  # [L] model layer index of each MoE layer that has routing
     prefill: np.ndarray     # [L, T, k] expert ids of the T prompt tokens
     decode: np.ndarray      # [L, D, k] expert ids of the D generated tokens (D <= 128)
+    dropped_last_step: bool = False  # final decode step was incomplete (some layers missing) and dropped
 
     @property
     def top_k(self) -> int:
@@ -72,9 +73,16 @@ def parse(obj) -> RequestTrace:
     top_k = prefill.shape[2]
 
     steps = []
+    dropped_last = False
     for i, step in enumerate(obj[1:], start=1):
         if not isinstance(step, dict):
             raise TraceFormatError(f"decode element {i} is not an object")
+        if any(_selected(step.get(k)) is None for k in keys):
+            # Seen in a few DeepSeek-R1 files: logging stopped partway through the final token.
+            if i == len(obj) - 1:
+                dropped_last = True
+                break
+            raise TraceFormatError(f"decode element {i} of {len(obj) - 1} lacks some MoE layers")
         row = []
         for k in keys:
             arr = np.asarray(_selected(step.get(k)), dtype=np.int64).reshape(-1)
@@ -91,6 +99,7 @@ def parse(obj) -> RequestTrace:
         moe_layers=np.asarray([_layer_number(k) for k in keys], dtype=np.int32),
         prefill=prefill.astype(np.uint16),
         decode=decode.astype(np.uint16),
+        dropped_last_step=dropped_last,
     )
 
 
@@ -99,20 +108,23 @@ def load(path: Path, cache_dir: Path | None = None, rel: str | None = None) -> R
     cache = (cache_dir / f"{rel or Path(path).name}.npz") if cache_dir is not None else None
     if cache is not None and cache.exists() and cache.stat().st_mtime >= Path(path).stat().st_mtime:
         with np.load(cache) as z:
-            return RequestTrace(z["moe_layers"], z["prefill"], z["decode"])
+            return RequestTrace(z["moe_layers"], z["prefill"], z["decode"], bool(z["dropped_last_step"]))
     raw = Path(path).read_bytes()
     trace = parse(_orjson.loads(raw) if _orjson is not None else json.loads(raw))
     if cache is not None:
         cache.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache.with_name(cache.name + ".tmp.npz")
-        np.savez(tmp, moe_layers=trace.moe_layers, prefill=trace.prefill, decode=trace.decode)
+        np.savez(tmp, moe_layers=trace.moe_layers, prefill=trace.prefill, decode=trace.decode,
+                 dropped_last_step=trace.dropped_last_step)
         tmp.replace(cache)
     return trace
 
 
-def check(trace: RequestTrace, n_experts: int, top_k: int) -> list[str]:
+def check(trace: RequestTrace, n_experts: int, top_k: int, n_moe_layers: int | None = None) -> list[str]:
     """Problems found when comparing a trace with the model spec (empty list = consistent)."""
     problems = []
+    if n_moe_layers is not None and len(trace.moe_layers) != n_moe_layers:
+        problems.append(f"{len(trace.moe_layers)} MoE layers, spec says {n_moe_layers}")
     if trace.top_k != top_k:
         problems.append(f"top_k is {trace.top_k}, spec says {top_k}")
     hi = max(int(trace.prefill.max(initial=0)), int(trace.decode.max(initial=0)))

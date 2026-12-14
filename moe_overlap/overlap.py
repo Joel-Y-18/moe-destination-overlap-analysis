@@ -1,20 +1,22 @@
 """Destination-GPU sets and how much they overlap among tokens on one source GPU.
 
-For a token, its destination set is the set of GPUs hosting its top-k experts.
-Two tokens A, B on the same source GPU (same layer, same group) are compared:
+A token's destination set is the set of GPUs hosting its top-k experts, without
+the source GPU (local experts need no transfer). Two tokens with destination
+sets A and B on the same source GPU (same layer, same group) differ by
 
-* identical : A == B
-* one_extra : the sets differ by exactly one destination (|A ^ B| == 1)
-* one_swap  : equal size >= 2, sharing all but one destination each
-              (|A| == |B| >= 2 and |A & B| == |A| - 1)
+    extras(A, B) = |A ∪ B| - |A ∩ B|
 
-"Overlap on all destinations except one" is one_extra or one_swap.
+* identical:  extras == 0 (A == B)
+* one_extra:  extras == 1, i.e. they overlap on all destinations except one
+  (one set is the other plus one GPU)
 
-Everything is counted exactly, both per token ("has at least one partner of
-this kind in its group") and per unordered token pair. Nothing is O(n^2):
+Tokens whose experts all sit on the source GPU have an empty set; they are
+counted in ``empty`` and left out of every other count.
+
+Everything is counted exactly, per token ("has at least one partner of this
+kind in its group") and per unordered token pair, without comparing all pairs:
 sets are hashed together with their deletion signatures (the set minus one
-destination). A one_swap pair shares exactly one deletion signature (A & B);
-a one_extra pair has the smaller set equal to a deletion signature of the
+GPU). A one_extra pair has the smaller set equal to a deletion signature of the
 larger one.
 """
 
@@ -49,18 +51,16 @@ def set_sizes(bits: np.ndarray) -> np.ndarray:
 class OverlapCounts:
     """Additive counts: sum them over groups and layers, then take ratios."""
     groups: int = 0
-    tokens: int = 0           # tokens with a non-empty destination set
-    empty: int = 0            # tokens whose destinations were all excluded (exclude_source only)
-    dest_sum: int = 0         # sum of destination-set sizes; mean set size = dest_sum / tokens
-    distinct_sets: int = 0    # sum over groups of the number of distinct sets
-    tok_identical: int = 0
-    tok_one_extra: int = 0
-    tok_one_swap: int = 0
-    tok_any: int = 0          # identical or one_extra or one_swap
+    tokens: int = 0          # tokens with a non-empty destination set
+    empty: int = 0           # tokens whose experts all sit on the source GPU
+    dest_sum: int = 0        # sum of destination-set sizes; mean set size = dest_sum / tokens
+    distinct_sets: int = 0   # sum over groups of the number of distinct sets
+    tok_identical: int = 0   # tokens with >= 1 partner at 0 extras
+    tok_one_extra: int = 0   # tokens with >= 1 partner at exactly 1 extra
+    tok_within_one: int = 0  # tokens with >= 1 partner at <= 1 extra
     pairs: int = 0
     pairs_identical: int = 0
     pairs_one_extra: int = 0
-    pairs_one_swap: int = 0
 
     def __add__(self, other: "OverlapCounts") -> "OverlapCounts":
         return OverlapCounts(*(a + b for a, b in zip(self.astuple(), other.astuple())))
@@ -110,28 +110,15 @@ def group_counts(bits: np.ndarray) -> OverlapCounts:
     _, inv, _ = _unique_rows(np.concatenate([uniq, sigs]))
     fid, sid = inv[:D], inv[D:]
     n_ids = int(inv.max()) + 1
-    owner_c = c[d_idx]
-    owner_size = np.bitwise_count(uniq).sum(axis=1)[d_idx]
 
-    # one_swap: different sets of equal size >= 2 sharing a signature.
-    swap_m = owner_size >= 2
-    t_swap = np.bincount(sid[swap_m], weights=owner_c[swap_m], minlength=n_ids)
-    s2_swap = np.bincount(sid[swap_m], weights=owner_c[swap_m] ** 2, minlength=n_ids)
-    out.pairs_one_swap = int(np.rint(((t_swap ** 2 - s2_swap) / 2).sum()))
-    swap_partner = (swap_m & (t_swap[sid] - owner_c > 0)).astype(np.float64)
-    has_swap = np.bincount(d_idx, weights=swap_partner, minlength=D) > 0
-
-    # one_extra: a set equal to a signature of another set (one destination more).
-    t_all = np.bincount(sid, weights=owner_c, minlength=n_ids)   # tokens having signature id
-    full_by_id = np.bincount(fid, weights=c, minlength=n_ids)    # tokens whose full set has id
-    sup = t_all[fid]                                             # tokens with one destination more
-    sub = np.bincount(d_idx, weights=full_by_id[sid], minlength=D)  # tokens with one destination less
-    has_extra = (sup + sub) > 0
+    t_sig = np.bincount(sid, weights=c[d_idx], minlength=n_ids)     # tokens having this signature
+    full_by_id = np.bincount(fid, weights=c, minlength=n_ids)       # tokens whose set has this id
+    sup = t_sig[fid]                                                # tokens with one GPU more
+    sub = np.bincount(d_idx, weights=full_by_id[sid], minlength=D)  # tokens with one GPU less
+    has_one_extra = (sup + sub) > 0
     out.pairs_one_extra = int(np.rint((c * sub).sum()))
-
-    out.tok_one_extra = int(c[has_extra].sum())
-    out.tok_one_swap = int(c[has_swap].sum())
-    out.tok_any = int(c[has_extra | has_swap | (c >= 2)].sum())
+    out.tok_one_extra = int(c[has_one_extra].sum())
+    out.tok_within_one = int(c[has_one_extra | (c >= 2)].sum())
     return out
 
 
@@ -143,27 +130,16 @@ def brute_force_counts(bits: np.ndarray) -> OverlapCounts:
     n = len(sets)
     out.tokens, out.dest_sum, out.distinct_sets = n, sum(len(s) for s in sets), len(set(sets))
     out.pairs = n * (n - 1) // 2
-    flags = [[False, False, False] for _ in range(n)]
+    ident, one = [False] * n, [False] * n
     for i in range(n):
         for j in range(i + 1, n):
-            a, b = sets[i], sets[j]
-            kind = None
-            if a == b:
-                kind = 0
-            elif len(a ^ b) == 1:
-                kind = 1
-            elif len(a) == len(b) >= 2 and len(a & b) == len(a) - 1:
-                kind = 2
-            if kind is not None:
-                flags[i][kind] = flags[j][kind] = True
-                if kind == 0:
-                    out.pairs_identical += 1
-                elif kind == 1:
-                    out.pairs_one_extra += 1
-                else:
-                    out.pairs_one_swap += 1
-    out.tok_identical = sum(f[0] for f in flags)
-    out.tok_one_extra = sum(f[1] for f in flags)
-    out.tok_one_swap = sum(f[2] for f in flags)
-    out.tok_any = sum(any(f) for f in flags)
+            extras = len(sets[i] | sets[j]) - len(sets[i] & sets[j])
+            if extras == 0:
+                out.pairs_identical += 1
+                ident[i] = ident[j] = True
+            elif extras == 1:
+                out.pairs_one_extra += 1
+                one[i] = one[j] = True
+    out.tok_identical, out.tok_one_extra = sum(ident), sum(one)
+    out.tok_within_one = sum(a or b for a, b in zip(ident, one))
     return out

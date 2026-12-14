@@ -1,0 +1,19 @@
+# Small groups so that a handful of requests exercises the whole pipeline:
+#   python -m moe_overlap run --config configs/smoke.toml --pilot-only --limit 10 --out results/smoke.csv
+# Not a measurement setting.
+
+[data]
+manifest = "manifests/subset_v1.csv"
+data_dir = "data/traces"
+cache_dir = "data/cache"
+
+[grid]
+models = ["deepseek-r1", "qwen3-235b", "kimi-k2", "llama4-maverick"]
+n_gpus = [8, 16, 32, 64, 128]
+exclude_source = true
+
+[prefill]
+tokens_per_gpu = [64]
+
+[decode]
+batch_size = [8]
