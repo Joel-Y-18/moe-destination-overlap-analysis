@@ -1,0 +1,22 @@
+# Experiment grid for `python -m moe_overlap run`. Paths are relative to the repo root.
+# The co-location values below are placeholders to be agreed before the real measurement.
+
+[data]
+manifest = "manifests/subset_v1.csv"
+data_dir = "data/traces"
+cache_dir = "data/cache"
+
+[grid]
+models = ["deepseek-r1", "qwen3-235b", "kimi-k2", "llama4-maverick"]
+# Expert-parallel GPU counts; a count is skipped for a model whose expert count it does not divide.
+n_gpus = [8, 16, 32, 64]
+# false: destination sets include the source GPU; true: only remote destinations (network traffic).
+exclude_source = [false, true]
+
+[prefill]
+# Prompt tokens per source GPU (prompts concatenated in manifest order, chunked).
+tokens_per_gpu = [4096]
+
+[decode]
+# Concurrent requests per source GPU (continuous batching).
+batch_size = [64]

@@ -1,0 +1,126 @@
+"""Command line: python -m moe_overlap {listing,manifest,download,inspect,run} ..."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import sys
+from pathlib import Path
+
+from . import hf, manifest, models, run as run_mod, traces
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LISTING = ROOT / "data" / "listing.json"
+DEFAULT_MANIFEST = ROOT / "manifests" / "subset_v1.csv"
+DEFAULT_DATA = ROOT / "data" / "traces"
+DEFAULT_CACHE = ROOT / "data" / "cache"
+
+
+def cmd_listing(a):
+    files = hf.list_files()
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(files))
+    print(f"{len(files)} files, {sum(f['size'] for f in files) / 1e9:.1f} GB -> {a.out}")
+
+
+def cmd_manifest(a):
+    files = json.loads(a.listing.read_text())
+    rows = manifest.build(files, a.models, per_benchmark=a.per_benchmark, pilot=a.pilot, seed=a.seed)
+    manifest.write(rows, a.out)
+    print(manifest.summary(rows))
+    print(f"-> {a.out}")
+
+
+def cmd_download(a):
+    rows = manifest.read(a.manifest, pilot_only=a.pilot_only, models=a.models)
+    items = sorted({(r.path, r.size) for r in rows})
+    print(f"{len(items)} files, {sum(s for _, s in items) / 1e9:.2f} GB -> {a.data_dir}")
+    try:
+        print(hf.download(items, a.data_dir, workers=a.workers))
+    except PermissionError as err:
+        sys.exit(f"Access denied by Hugging Face: {err}\n"
+                 "Accept the dataset terms with the token's account, then retry.")
+
+
+def cmd_inspect(a):
+    rows = manifest.read(a.manifest, pilot_only=a.pilot_only, models=a.models)
+    by_model: dict[str, list] = {}
+    for r in rows:
+        by_model.setdefault(r.model, []).append(r)
+    for key, mrows in by_model.items():
+        spec = models.get(key)
+        present = [r for r in mrows if (a.data_dir / r.path).exists()]
+        if a.limit:
+            present = present[:a.limit]
+        if not present:
+            print(f"{key}: no downloaded files")
+            continue
+        prompt, gen, problems, layer_counts = [], [], {}, set()
+        for r in present:
+            t = traces.load(a.data_dir / r.path, a.cache_dir, rel=r.path)
+            prompt.append(t.prefill.shape[1])
+            gen.append(t.decode.shape[1])
+            layer_counts.add(len(t.moe_layers))
+            for p in traces.check(t, spec.n_experts, spec.top_k):
+                problems[p] = problems.get(p, 0) + 1
+        print(f"{key}: {len(present)} requests | MoE layers {sorted(layer_counts)} | top-k {spec.top_k} | "
+              f"prompt tokens median {statistics.median(prompt):.0f} (max {max(prompt)}) | "
+              f"generated tokens median {statistics.median(gen):.0f} (max {max(gen)})")
+        for p, n in problems.items():
+            print(f"   PROBLEM in {n} requests: {p}")
+        if not problems:
+            print("   consistent with model spec")
+
+
+def cmd_run(a):
+    cfg = run_mod.Config.load(a.config, ROOT)
+    if a.models:
+        cfg.models = a.models
+    n = run_mod.run(cfg, a.out, pilot_only=a.pilot_only, limit=a.limit)
+    print(f"{n} rows -> {a.out}")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="python -m moe_overlap")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("listing", help="fetch the dataset file listing (public, no token needed)")
+    s.add_argument("--out", type=Path, default=DEFAULT_LISTING)
+    s.set_defaults(func=cmd_listing)
+
+    s = sub.add_parser("manifest", help="build the stratified subset manifest from the listing")
+    s.add_argument("--listing", type=Path, default=DEFAULT_LISTING)
+    s.add_argument("--out", type=Path, default=DEFAULT_MANIFEST)
+    s.add_argument("--models", nargs="+", default=list(models.MODELS))
+    s.add_argument("--per-benchmark", type=int, default=200)
+    s.add_argument("--pilot", type=int, default=50)
+    s.add_argument("--seed", type=int, default=0)
+    s.set_defaults(func=cmd_manifest)
+
+    for name, func, hlp in [("download", cmd_download, "download manifest files (needs dataset access)"),
+                            ("inspect", cmd_inspect, "check downloaded traces against the model specs")]:
+        s = sub.add_parser(name, help=hlp)
+        s.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+        s.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
+        s.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
+        s.add_argument("--models", nargs="+")
+        s.add_argument("--pilot-only", action="store_true")
+        s.add_argument("--workers", type=int, default=8)
+        s.add_argument("--limit", type=int, help="inspect: at most this many requests per model")
+        s.set_defaults(func=func)
+
+    s = sub.add_parser("run", help="compute per-layer overlap counts over the config grid")
+    s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
+    s.add_argument("--out", type=Path, default=ROOT / "results" / "overlap_counts.csv")
+    s.add_argument("--models", nargs="+")
+    s.add_argument("--pilot-only", action="store_true")
+    s.add_argument("--limit", type=int, help="at most this many requests per model and benchmark (smoke tests)")
+    s.set_defaults(func=cmd_run)
+
+    a = p.parse_args(argv)
+    a.func(a)
+
+
+if __name__ == "__main__":
+    main()

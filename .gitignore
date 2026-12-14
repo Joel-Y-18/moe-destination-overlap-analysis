@@ -1,0 +1,8 @@
+# downloaded traces, parsed caches and listings
+data/
+# experiment outputs
+results/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
