@@ -9,6 +9,7 @@ used in the text) and results/summary_*.csv.
 from __future__ import annotations
 
 import csv
+import gzip
 from collections import defaultdict
 from pathlib import Path
 
@@ -45,7 +46,8 @@ OUTLIERS = {("flame-1.7b", 3300)}
 
 
 def read(path: Path) -> list[dict]:
-    with open(path, newline="") as f:
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt", newline="") as f:
         return list(csv.DictReader(f))
 
 
@@ -314,7 +316,7 @@ def main() -> None:
         macro("OutlierIdent", low(T("flame-1.7b", 3300, 4096, G_DYN)["identical"])),
     ]
     (ROOT / "report" / "numbers.tex").write_text("\n".join(mac) + "\n")
-    if list(RES.glob("multicast_*_hist.csv")):
+    if list(RES.glob("multicast_*_hist.csv.gz")):
         multicast_assets()
     print("assets written")
 
@@ -350,7 +352,7 @@ def _hist_stats(h: dict[int, int]) -> dict:
 
 def multicast_assets() -> None:
     hist: dict[tuple, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-    hist_rows = [r for f in sorted(RES.glob("multicast_*_hist.csv")) for r in read(f)]
+    hist_rows = [r for f in sorted(RES.glob("multicast_*_hist.csv.gz")) for r in read(f)]
     for r in hist_rows:
         key = (r["dataset"], r["model"], r["phase"], int(r["group_param"]), int(r["n_gpus"]), int(r["degree"]),
                int(r["seed"]), int(r["T"]))
@@ -391,11 +393,26 @@ def multicast_assets() -> None:
 
     # ---------- Figure 3: pooled batch-size histogram at 64 GPUs ----------
     N_HIST = 64
+    # show bins up to where every panel has 99.5% of its batches; the rest goes into a final ">=" bin
+    last = 0
+    for ds, m, ph, p, _ in MC_SETTINGS:
+        for d in [4, 8]:
+            for t in [0, 2, 4]:
+                a = A(ds, m, ph, p, N_HIST, d, t)
+                if a is None:
+                    continue
+                h, nb, cum = a["pooled_hist"], sum(a["pooled_hist"].values()), 0
+                for j, (lo, hi) in enumerate(BINS):
+                    cum += sum(c for s, c in h.items() if lo <= s <= hi)
+                    if cum >= 0.995 * nb:
+                        last = max(last, j)
+                        break
+    used_bins = BINS[:last] + [(BINS[last][0], 10 ** 9)]
     fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.6), sharey=True)
     for col, (ds, m, ph, p, title) in enumerate(MC_SETTINGS):
         for row, d in enumerate([4, 8]):
             ax = axes[row, col]
-            bins = [b for b in BINS if b[0] <= p]
+            bins = used_bins
             x = np.arange(len(bins))
             for i, t in enumerate([0, 2, 4]):
                 a = A(ds, m, ph, p, N_HIST, d, t)
@@ -406,8 +423,8 @@ def multicast_assets() -> None:
                 share = [100 * sum(c for s, c in h.items() if lo <= s <= hi) / nb for lo, hi in bins]
                 ax.bar(x + (i - 1) * 0.27, share, width=0.25, color=TOL_COLOR[t], zorder=3)
             ax.set_xticks(x)
-            ax.set_xticklabels([f"{lo}" if lo == hi else f"{lo}–{hi}".replace("1025–4096", "1k–4k")
-                                .replace("513–1024", "513–1k") for lo, hi in bins], rotation=60, fontsize=5.6)
+            ax.set_xticklabels([f"≥{lo}" if hi >= 10 ** 9 else (f"{lo}" if lo == hi else f"{lo}–{hi}")
+                                for lo, hi in bins], rotation=45, ha="right", rotation_mode="anchor", fontsize=6)
             ax.set_ylim(0, 100)
             ax.set_yticks([0, 25, 50, 75, 100])
             ax.grid(axis="y", color=GRID, linewidth=0.6)
@@ -421,7 +438,7 @@ def multicast_assets() -> None:
             if row == 0:
                 ax.set_title(title, color=INK, fontsize=7.5, pad=4)
             if col == 0:
-                ax.set_ylabel(f"Degree {d}: batches (%)", color=INK2, fontsize=7.5)
+                ax.set_ylabel(f"Degree {d}\nbatches (%)", color=INK2, fontsize=7.5)
             if row == 1:
                 ax.set_xlabel("Batch size (tokens)", color=INK2, fontsize=7.5)
     h = [Patch(color=TOL_COLOR[t], label=f"T = {t}") for t in [0, 2, 4]]
@@ -449,9 +466,9 @@ def multicast_assets() -> None:
             ax.set_xticks(GPUS)
             ax.set_xticklabels([str(g) for g in GPUS])
             ax.minorticks_off()
-            ax.set_yticks([1, 2, 4, 8, 16, 32, 64, 128])
-            ax.set_yticklabels(["1", "2", "4", "8", "16", "32", "64", "128"])
-            ax.set_ylim(0.9, 160)
+            ax.set_yticks([1, 4, 16, 64, 256, 1024])
+            ax.set_yticklabels(["1", "4", "16", "64", "256", "1024"])
+            ax.set_ylim(0.9, 1400)
             ax.grid(axis="y", color=GRID, linewidth=0.6)
             ax.set_axisbelow(True)
             for s in ("top", "right"):
@@ -463,7 +480,7 @@ def multicast_assets() -> None:
             if row == 0:
                 ax.set_title(title, color=INK, fontsize=7.5, pad=4)
             if col == 0:
-                ax.set_ylabel(f"Degree {d}: mean batch size", color=INK2, fontsize=7.5)
+                ax.set_ylabel(f"Degree {d}\nmean batch size", color=INK2, fontsize=7.5)
             if row == 1:
                 ax.set_xlabel("GPUs", color=INK2, fontsize=7.5)
     h = [Line2D([], [], color=TOL_COLOR[t], lw=1.5, marker="o", ms=4, mec="white", mew=0.8, label=f"T = {t}")
@@ -504,6 +521,7 @@ def multicast_assets() -> None:
 
     rel = [(a["max"] - a["min"]) / a["mean"] for k, a in across.items() if a["n"] == 3]
     rel_big = [(a["max"] - a["min"]) / a["mean"] for k, a in across.items() if a["n"] == 3 and k[4] >= 32]
+    rel_small = [(a["max"] - a["min"]) / a["mean"] for k, a in across.items() if a["n"] == 3 and k[4] <= 16]
     rel.sort()
     rel_big.sort()
 
@@ -523,9 +541,11 @@ def multicast_assets() -> None:
     ds_dec = ("inference", "deepseek-r1", "decode", 64)
     fl = ("training", "flame-1.7b", "train", 4096)
     mac = [
-        macro("McRelSpreadMedian", f"{100 * rel[len(rel) // 2]:.0f}"),
+        macro("McRelSpreadMedian", f"{100 * rel[len(rel) // 2]:.1f}"),
         macro("McRelSpreadMax", f"{100 * rel[-1]:.0f}"),
         macro("McRelSpreadMaxBig", f"{100 * rel_big[-1]:.0f}"),
+        macro("McRelSpreadMaxSmall", f"{100 * max(rel_small):.0f}"),
+        macro("McRelSpreadMedianBig", f"{100 * rel_big[len(rel_big) // 2]:.1f}"),
         macro("McLinksFour", f"{links_per_token(*ds_pre, 64, 4):.1f}"),
         macro("McLinksEight", f"{links_per_token(*ds_pre, 64, 8):.1f}"),
         macro("McDestsSixtyFour", f"{dests_per_token(*ds_pre, 64, 8):.1f}"),

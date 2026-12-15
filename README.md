@@ -116,7 +116,7 @@ code in `moe_overlap/_multicast.c`, compiled with gcc on first use):
 * **Greedy batch merging:** identical branch sets form one batch. Batches are then
   visited from largest to smallest, and each is merged into the earlier batch whose
   merged `|∪ - ∩|` is smallest, if that is <= T.
-* **Output:** `results/multicast_{inference,training}_hist.csv` hold batch-size
+* **Output:** `results/multicast_{inference,training}_hist.csv.gz` hold batch-size
   histograms per setting, graph and T; `results/multicast_{inference,training}_totals.csv`
   hold tokens, (token, link) uses and tree edges. The C code is checked against a
   Python reference.

@@ -5,7 +5,7 @@ destination set, branch set per outgoing link of the source, greedy batch mergin
 with whole-batch tolerance T, batch-size histograms. See that file for the rules.
 
 Outputs (one row per setting and graph):
-  *_hist.csv    batch-size histogram: ..., T, batch_size, n_batches
+  *_hist.csv.gz batch-size histogram: ..., T, batch_size, n_batches
   *_totals.csv  tokens, empty, link_uses, tree_edges, destinations, batches per T
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import ctypes
+import gzip
 import os
 import subprocess
 import sys
@@ -75,7 +76,7 @@ class _Writer:
     def __init__(self, prefix: Path, tolerances: list[int]):
         prefix.parent.mkdir(parents=True, exist_ok=True)
         self.tol = tolerances
-        self.fh = open(f"{prefix}_hist.csv", "w", newline="")
+        self.fh = gzip.open(f"{prefix}_hist.csv.gz", "wt", newline="")
         self.ft = open(f"{prefix}_totals.csv", "w", newline="")
         self.wh, self.wt = csv.writer(self.fh), csv.writer(self.ft)
         self.wh.writerow(HIST_HEAD)

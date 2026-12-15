@@ -38,6 +38,10 @@ then multicasts each token along a tree and batches tokens per outgoing link wit
         tokens per GPU raise identical partners at 64 GPUs to \TrBigIdentSixtyFour\%.
   \item \textbf{Overlap grows during pretraining}: at \DynGpus\ GPUs, identical partners rise from
         \DynIdentStart\% to \DynIdentEnd\%.
+  \item \textbf{Multicast trees on expanders} (Section~\ref{sec:multicast}): from 32 GPUs on, most per-link batches
+        hold one token. At 64 GPUs on degree-8 expanders, DeepSeek-R1 prefill batches average
+        \McPreDEightTZeroMean\ tokens at $T = 0$ and \McPreDEightTFourMean\ at $T = 4$. The three expanders of each size
+        agree within \McRelSpreadMaxBig\%.
 \end{itemize}
 
 \section{Method}
@@ -78,6 +82,7 @@ then multicasts each token along a tree and batches tokens per outgoing link wit
 \end{itemize}
 
 \section{Results}
+\label{sec:results}
 
 \begin{figure}[t]
   \centering
@@ -112,7 +117,10 @@ then multicasts each token along a tree and batches tokens per outgoing link wit
         16 GPUs (\RandPreIdentThirtyTwo\% at 32 GPUs). Real routing keeps a sizeable share that declines slowly:
         prefill \PreIdentSixtyFour\% at 64 GPUs and \PreIdentOneTwentyEight\% at 128 GPUs. These tokens are not
         concentrated on the first (template) tokens of prompts (checked for DeepSeek-R1 and Qwen3 at 64 GPUs).
-%WITHINTWO%
+  \item \textbf{Tolerance} (Fig.~\ref{fig:gpus}, bottom). Allowing two extras raises the prefill share from
+        \PreIdentThirtyTwo\% to \PreTwoThirtyTwo\% at 32 GPUs and from \PreIdentSixtyFour\% to
+        \PreTwoSixtyFour\% at 64 GPUs; random routing gives \RandPreTwoThirtyTwo\% and 0\%. At 16 GPUs nearly
+        every token is within two of another, as under random routing.
   \item \textbf{Tokens per GPU} (Tables~\ref{tab:inference}, \ref{tab:training}). With 256 decode tokens per GPU,
         \DecBigIdentSixteen\% of tokens have an identical partner and \DecBigTwoSixteen\% one within $T = 2$ at
         16 GPUs. In training, going from 2,048 to 16,384 tokens per GPU raises identical partners at 64 GPUs
@@ -172,7 +180,55 @@ destinations \emph{below that link}. How large are these batches?
         4,096 and decode 64 or 256 tokens per GPU, training 4,096 (final checkpoints).
 \end{itemize}
 
-%MCRESULTS%
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/batch_hist_64.pdf}
+  \caption{Batch sizes at 64 GPUs: share of batches by size, pooled over all outgoing links of all GPUs,
+    all groups, all MoE layers and the three expanders of each degree.}
+  \label{fig:hist}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/batch_mean_vs_gpus.pdf}
+  \caption{Mean batch size versus the number of GPUs (log scales). Bars: range over the three expanders of each
+    size and degree (mostly smaller than the markers). Degree 8 has no 8-GPU graph; FLAME stops at 64 GPUs.}
+  \label{fig:mean}
+\end{figure}
+
+\begin{table}[t]
+  \centering\footnotesize\setlength{\tabcolsep}{4.5pt}
+  \input{tables/multicast}
+  \caption{All models at 64 GPUs: mean batch size / share of single-token batches (\%), pooled over the three
+    expanders of each degree.}
+  \label{tab:multicast}
+\end{table}
+
+\begin{itemize}
+  \setlength{\itemsep}{2pt}
+  \item \textbf{From 32 GPUs on, most batches hold one token} (Fig.~\ref{fig:hist}, Table~\ref{tab:multicast}).
+        At 64 GPUs on degree-8 expanders, DeepSeek-R1 prefill links carry \McPreDEightTZeroMean\ tokens per batch
+        on average at $T=0$, and \McPreDEightTZeroSingle\% of batches are single tokens. Tolerance helps:
+        $T=2$ gives \McPreDEightTTwoMean\ (\McPreDEightTTwoSingle\% single) and $T=4$ gives \McPreDEightTFourMean\
+        (\McPreDEightTFourSingle\%). Training (FLAME 1.7B) is similar: \McTrDEightTZeroMean, \McTrDEightTTwoMean\
+        and \McTrDEightTFourMean, with \McTrDEightTZeroSingle\%, \McTrDEightTTwoSingle\% and
+        \McTrDEightTFourSingle\% single. Decode steps (64 tokens per GPU) stay mostly single tokens
+        (\McDecDEightTFourSingle\% at $T=4$).
+  \item \textbf{The GPU count matters most} (Fig.~\ref{fig:mean}). With 16 GPUs, batches are several times
+        larger. With 8 GPUs (degree 4) a batch holds hundreds of tokens, because few destination sets exist.
+  \item \textbf{Degree 8 batches more than degree 4} for the top-8 models: \McPreDEightTZeroMean\ versus
+        \McPreDFourTZeroMean\ tokens per batch at 64 GPUs and $T=0$ (prefill). With 8 neighbours, more
+        destinations are one hop away, so more branch sets are a single GPU and repeat across tokens.
+        A token's tree then uses \McLinksEight\ instead of \McLinksFour\ of the source's links on average and has
+        \McEdgesEight\ instead of \McEdgesFour\ edges, for \McDestsSixtyFour\ destinations.
+  \item \textbf{Models.} Qwen3 forms the largest batches among the top-8 models (Table~\ref{tab:multicast}),
+        consistent with its higher overlap in Section~\ref{sec:results}. Llama-4 sends each token to one GPU, so its branch sets
+        are single GPUs and its batches are large.
+  \item \textbf{The three expanders agree.} The mean batch size differs between the three graphs of one size and
+        degree by \McRelSpreadMedian\% (median over all settings), and by at most \McRelSpreadMaxBig\% from
+        32 GPUs on. Only on 8--16 GPUs, where the graphs are small, does it reach \McRelSpreadMaxSmall\%.
+\end{itemize}
+
 
 \section{Caveats}
 
@@ -185,9 +241,13 @@ destinations \emph{below that link}. How large are these batches?
         many requests. DeepSeek-R1 and Qwen3 are quantized checkpoints (AWQ 4-bit, FP8).
   \item The FLAME models are small research models trained from scratch; frontier-model training may route
         differently.
+  \item Multicast: trees are heuristic (at most twice optimal) and batches greedy, so an optimal partition could
+        form larger batches. Only the source's outgoing links are batched, not later hops. The expanders are random,
+        so GPU numbering carries no locality.
 \end{itemize}
 
-\paragraph{Reproduction.} Counts: \texttt{python -m moe\_overlap run}, \texttt{train}, \texttt{baseline};
+\paragraph{Reproduction.} Counts: \texttt{python -m moe\_overlap run}, \texttt{train}, \texttt{baseline},
+\texttt{multicast};
 figures, tables and numbers: \texttt{report/make\_assets.py}; see \texttt{README.md}.
 
 \paragraph{References.}
