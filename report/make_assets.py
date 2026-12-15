@@ -13,10 +13,12 @@ from collections import defaultdict
 from pathlib import Path
 
 import matplotlib
+import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / "results"
@@ -312,7 +314,235 @@ def main() -> None:
         macro("OutlierIdent", low(T("flame-1.7b", 3300, 4096, G_DYN)["identical"])),
     ]
     (ROOT / "report" / "numbers.tex").write_text("\n".join(mac) + "\n")
+    if list(RES.glob("multicast_*_hist.csv")):
+        multicast_assets()
     print("assets written")
+
+
+# ======================= multicast trees and per-link batching =======================
+
+TOL_COLOR = {0: "#84b9f3", 2: "#257de0", 4: "#0f4a96"}  # ordinal blue ramp (validated)
+BINS = [(1, 1), (2, 2), (3, 4), (5, 8), (9, 16), (17, 32), (33, 64), (65, 128), (129, 256), (257, 512),
+        (513, 1024), (1025, 4096)]
+MC_SETTINGS = [("inference", "deepseek-r1", "prefill", 4096, "DeepSeek-R1 prefill\n4,096 tokens / GPU"),
+               ("inference", "deepseek-r1", "decode", 64, "DeepSeek-R1 decode\n64 tokens / GPU"),
+               ("training", "flame-1.7b", "train", 4096, "FLAME 1.7B training\n4,096 tokens / GPU")]
+
+
+def _hist_stats(h: dict[int, int]) -> dict:
+    sizes = sorted(h)
+    counts = [h[s] for s in sizes]
+    nb = sum(counts)
+    uses = sum(s * c for s, c in zip(sizes, counts))
+    cum, cumw, med, p90, tmed = 0, 0, None, None, None
+    for s, c in zip(sizes, counts):
+        cum += c
+        cumw += s * c
+        if med is None and cum >= 0.5 * nb:
+            med = s
+        if p90 is None and cum >= 0.9 * nb:
+            p90 = s
+        if tmed is None and cumw >= 0.5 * uses:
+            tmed = s
+    return {"batches": nb, "uses": uses, "mean": uses / nb, "median": med, "p90": p90, "max": sizes[-1],
+            "single": h.get(1, 0) / nb, "token_median": tmed}
+
+
+def multicast_assets() -> None:
+    hist: dict[tuple, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    hist_rows = [r for f in sorted(RES.glob("multicast_*_hist.csv")) for r in read(f)]
+    for r in hist_rows:
+        key = (r["dataset"], r["model"], r["phase"], int(r["group_param"]), int(r["n_gpus"]), int(r["degree"]),
+               int(r["seed"]), int(r["T"]))
+        hist[key][int(r["batch_size"])] += int(r["n_batches"])
+    totals = {(r["dataset"], r["model"], r["phase"], int(r["group_param"]), int(r["n_gpus"]), int(r["degree"]),
+               int(r["seed"])): r for f in sorted(RES.glob("multicast_*_totals.csv")) for r in read(f)}
+    per_seed = {k: _hist_stats(h) for k, h in hist.items()}
+
+    # across the three graphs of one size and degree
+    groups: dict[tuple, list] = defaultdict(list)
+    for k, st in per_seed.items():
+        groups[k[:6] + k[7:]].append((k[6], st))
+    across = {}
+    for k, lst in groups.items():
+        means = [st["mean"] for _, st in lst]
+        pooled = defaultdict(int)
+        for seed in [s for s, _ in lst]:
+            for size, c in hist[k[:6] + (seed,) + k[6:]].items():
+                pooled[size] += c
+        across[k] = {"mean": sum(means) / len(means), "min": min(means), "max": max(means), "n": len(lst),
+                     "pooled": _hist_stats(pooled), "pooled_hist": pooled,
+                     "single_min": min(st["single"] for _, st in lst), "single_max": max(st["single"] for _, st in lst)}
+
+    with open(RES / "summary_multicast.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["dataset", "model", "phase", "group_param", "n_gpus", "degree", "seed", "T", "batches",
+                    "link_uses", "mean", "median", "p90", "max", "share_size1", "token_median", "links_per_token",
+                    "tree_edges_per_token"])
+        for k in sorted(per_seed):
+            st, tot = per_seed[k], totals[k[:7]]
+            tok = int(tot["tokens"])
+            w.writerow([*k, st["batches"], st["uses"], f"{st['mean']:.3f}", st["median"], st["p90"], st["max"],
+                        f"{st['single']:.4f}", st["token_median"], f"{int(tot['link_uses']) / tok:.3f}",
+                        f"{int(tot['tree_edges']) / tok:.3f}"])
+
+    def A(ds, m, ph, p, n, d, t):
+        return across.get((ds, m, ph, p, n, d, t))
+
+    # ---------- Figure 3: pooled batch-size histogram at 64 GPUs ----------
+    N_HIST = 64
+    fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.6), sharey=True)
+    for col, (ds, m, ph, p, title) in enumerate(MC_SETTINGS):
+        for row, d in enumerate([4, 8]):
+            ax = axes[row, col]
+            bins = [b for b in BINS if b[0] <= p]
+            x = np.arange(len(bins))
+            for i, t in enumerate([0, 2, 4]):
+                a = A(ds, m, ph, p, N_HIST, d, t)
+                if a is None:
+                    continue
+                h = a["pooled_hist"]
+                nb = sum(h.values())
+                share = [100 * sum(c for s, c in h.items() if lo <= s <= hi) / nb for lo, hi in bins]
+                ax.bar(x + (i - 1) * 0.27, share, width=0.25, color=TOL_COLOR[t], zorder=3)
+            ax.set_xticks(x)
+            ax.set_xticklabels([f"{lo}" if lo == hi else f"{lo}–{hi}".replace("1025–4096", "1k–4k")
+                                .replace("513–1024", "513–1k") for lo, hi in bins], rotation=60, fontsize=5.6)
+            ax.set_ylim(0, 100)
+            ax.set_yticks([0, 25, 50, 75, 100])
+            ax.grid(axis="y", color=GRID, linewidth=0.6)
+            ax.set_axisbelow(True)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("left", "bottom"):
+                ax.spines[s].set_color(AXIS)
+                ax.spines[s].set_linewidth(0.6)
+            ax.tick_params(colors=INK2, labelsize=6.5, length=2, width=0.6)
+            if row == 0:
+                ax.set_title(title, color=INK, fontsize=7.5, pad=4)
+            if col == 0:
+                ax.set_ylabel(f"Degree {d}: batches (%)", color=INK2, fontsize=7.5)
+            if row == 1:
+                ax.set_xlabel("Batch size (tokens)", color=INK2, fontsize=7.5)
+    h = [Patch(color=TOL_COLOR[t], label=f"T = {t}") for t in [0, 2, 4]]
+    fig.legend(handles=h, loc="upper center", ncol=3, frameon=False, fontsize=7, bbox_to_anchor=(0.5, 1.03),
+               labelcolor=INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.94), h_pad=0.6)
+    fig.savefig(FIG / "batch_hist_64.pdf", bbox_inches="tight")
+    fig.savefig(RES / "batch_hist_64.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # ---------- Figure 4: mean batch size vs GPUs, min-max over the three graphs ----------
+    fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.6), sharey=True)
+    for col, (ds, m, ph, p, title) in enumerate(MC_SETTINGS):
+        for row, d in enumerate([4, 8]):
+            ax = axes[row, col]
+            for t in [0, 2, 4]:
+                pts = [(n, A(ds, m, ph, p, n, d, t)) for n in GPUS if A(ds, m, ph, p, n, d, t)]
+                xs = [n for n, _ in pts]
+                ys = [a["mean"] for _, a in pts]
+                err = [[a["mean"] - a["min"] for _, a in pts], [a["max"] - a["mean"] for _, a in pts]]
+                ax.errorbar(xs, ys, yerr=err, color=TOL_COLOR[t], lw=1.5, marker="o", ms=4, mec="white", mew=0.8,
+                            capsize=2, elinewidth=0.9, zorder=3)
+            ax.set_xscale("log", base=2)
+            ax.set_yscale("log", base=2)
+            ax.set_xticks(GPUS)
+            ax.set_xticklabels([str(g) for g in GPUS])
+            ax.minorticks_off()
+            ax.set_yticks([1, 2, 4, 8, 16, 32, 64, 128])
+            ax.set_yticklabels(["1", "2", "4", "8", "16", "32", "64", "128"])
+            ax.set_ylim(0.9, 160)
+            ax.grid(axis="y", color=GRID, linewidth=0.6)
+            ax.set_axisbelow(True)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("left", "bottom"):
+                ax.spines[s].set_color(AXIS)
+                ax.spines[s].set_linewidth(0.6)
+            ax.tick_params(colors=INK2, labelsize=6.5, length=2, width=0.6)
+            if row == 0:
+                ax.set_title(title, color=INK, fontsize=7.5, pad=4)
+            if col == 0:
+                ax.set_ylabel(f"Degree {d}: mean batch size", color=INK2, fontsize=7.5)
+            if row == 1:
+                ax.set_xlabel("GPUs", color=INK2, fontsize=7.5)
+    h = [Line2D([], [], color=TOL_COLOR[t], lw=1.5, marker="o", ms=4, mec="white", mew=0.8, label=f"T = {t}")
+         for t in [0, 2, 4]]
+    fig.legend(handles=h, loc="upper center", ncol=3, frameon=False, fontsize=7, bbox_to_anchor=(0.5, 1.03),
+               labelcolor=INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.94), h_pad=0.6)
+    fig.savefig(FIG / "batch_mean_vs_gpus.pdf", bbox_inches="tight")
+    fig.savefig(RES / "batch_mean_vs_gpus.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # ---------- Table 3: all models at 64 GPUs ----------
+    rows_def = [("inference", m, "prefill", 4096) for m in INFER] + [("inference", m, "decode", 64) for m in INFER] + \
+               [("inference", m, "decode", 256) for m in INFER] + [("training", m, "train", 4096) for m in TRAIN]
+    label = {"prefill": "Prefill, 4,096 tok/GPU", "decode": "Decode, {p} tok/GPU", "train": "Training, 4,096 tok/GPU"}
+    lines = [r"\begin{tabular}{ll" + "r" * 6 + "}", r"\toprule",
+             r" & & \multicolumn{3}{c}{Degree 4} & \multicolumn{3}{c}{Degree 8} \\",
+             r"\cmidrule(lr){3-5}\cmidrule(lr){6-8}",
+             r"Setting & Model & $T=0$ & $T=2$ & $T=4$ & $T=0$ & $T=2$ & $T=4$ \\", r"\midrule"]
+    prev = None
+    for ds, m, ph, p in rows_def:
+        setting = label[ph].format(p=p)
+        if prev is not None and setting != prev:
+            lines.append(r"\midrule")
+        cells = []
+        for d in [4, 8]:
+            for t in [0, 2, 4]:
+                a = A(ds, m, ph, p, N_HIST, d, t)
+                cells.append("--" if a is None else f"{a['mean']:.1f} / {100 * a['pooled']['single']:.0f}")
+        lines.append((setting if setting != prev else "") + f" & {NAME[m]} & " + " & ".join(cells) + r" \\")
+        prev = setting
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    (TAB / "multicast.tex").write_text("\n".join(lines) + "\n")
+
+    # ---------- numbers used in the text ----------
+    def macro(name, value):
+        return f"\\newcommand{{\\{name}}}{{{value}}}"
+
+    rel = [(a["max"] - a["min"]) / a["mean"] for k, a in across.items() if a["n"] == 3]
+    rel_big = [(a["max"] - a["min"]) / a["mean"] for k, a in across.items() if a["n"] == 3 and k[4] >= 32]
+    rel.sort()
+    rel_big.sort()
+
+    def links_per_token(ds, m, ph, p, n, d):
+        rows = [totals[(ds, m, ph, p, n, d, s)] for s in range(3) if (ds, m, ph, p, n, d, s) in totals]
+        return sum(int(r["link_uses"]) for r in rows) / sum(int(r["tokens"]) for r in rows)
+
+    def edges_per_token(ds, m, ph, p, n, d):
+        rows = [totals[(ds, m, ph, p, n, d, s)] for s in range(3) if (ds, m, ph, p, n, d, s) in totals]
+        return sum(int(r["tree_edges"]) for r in rows) / sum(int(r["tokens"]) for r in rows)
+
+    def dests_per_token(ds, m, ph, p, n, d):
+        rows = [totals[(ds, m, ph, p, n, d, s)] for s in range(3) if (ds, m, ph, p, n, d, s) in totals]
+        return sum(int(r["destinations"]) for r in rows) / sum(int(r["tokens"]) for r in rows)
+
+    ds_pre = ("inference", "deepseek-r1", "prefill", 4096)
+    ds_dec = ("inference", "deepseek-r1", "decode", 64)
+    fl = ("training", "flame-1.7b", "train", 4096)
+    mac = [
+        macro("McRelSpreadMedian", f"{100 * rel[len(rel) // 2]:.0f}"),
+        macro("McRelSpreadMax", f"{100 * rel[-1]:.0f}"),
+        macro("McRelSpreadMaxBig", f"{100 * rel_big[-1]:.0f}"),
+        macro("McLinksFour", f"{links_per_token(*ds_pre, 64, 4):.1f}"),
+        macro("McLinksEight", f"{links_per_token(*ds_pre, 64, 8):.1f}"),
+        macro("McDestsSixtyFour", f"{dests_per_token(*ds_pre, 64, 8):.1f}"),
+        macro("McEdgesFour", f"{edges_per_token(*ds_pre, 64, 4):.1f}"),
+        macro("McEdgesEight", f"{edges_per_token(*ds_pre, 64, 8):.1f}"),
+    ]
+    for name, key in [("Pre", ds_pre), ("Dec", ds_dec), ("Tr", fl)]:
+        for d in (4, 8):
+            for t in (0, 2, 4):
+                a = A(*key, 64, d, t)
+                if a:
+                    tag = f"{name}D{'Four' if d == 4 else 'Eight'}T{['Zero', 'Two', 'Four'][t // 2]}"
+                    mac.append(macro(f"Mc{tag}Mean", f"{a['mean']:.1f}"))
+                    mac.append(macro(f"Mc{tag}Single", f"{100 * a['pooled']['single']:.0f}"))
+                    mac.append(macro(f"Mc{tag}Median", a["pooled"]["median"]))
+    with open(ROOT / "report" / "numbers.tex", "a") as f:
+        f.write("\n".join(mac) + "\n")
 
 
 if __name__ == "__main__":

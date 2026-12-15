@@ -18,7 +18,9 @@
 \paragraph{Question.}
 In expert-parallel MoE, each token is dispatched to the GPUs that host its top-$k$ experts.
 For the tokens that sit on the same source GPU, how many have \emph{exactly the same} set of destination
-GPUs as another token, and how many overlap with another token on \emph{all destinations but one}?
+GPUs as another token, and how many are \emph{close} to another token's set? Closeness is a tolerance~$T$ on
+$|A \cup B| - |A \cap B|$ for destination sets $A$ and $B$ ($T = 0$: identical). Section~\ref{sec:multicast}
+then multicasts each token along a tree and batches tokens per outgoing link with the same tolerance.
 
 \paragraph{Answer.}
 \begin{itemize}
@@ -28,11 +30,11 @@ GPUs as another token, and how many overlap with another token on \emph{all dest
   \item \textbf{From 32 GPUs on, real routing overlaps far more than chance.}
         Inference prefill (4,096 tokens per GPU): \PreIdentThirtyTwo\% of tokens have an identical partner at
         32 GPUs and \PreIdentSixtyFour\% at 64 GPUs (random: \RandPreIdentThirtyTwo\% and 0\%);
-        \PreExtraThirtyTwo\% and \PreExtraSixtyFour\% have a one-extra partner.
+        \PreTwoThirtyTwo\% and \PreTwoSixtyFour\% have a partner within $T = 2$.
         Training (4,096 tokens per GPU): \TrIdentThirtyTwo\% and \TrIdentSixtyFour\% identical,
-        \TrExtraThirtyTwo\% and \TrExtraSixtyFour\% one-extra.
+        \TrTwoThirtyTwo\% and \TrTwoSixtyFour\% within $T = 2$.
   \item \textbf{The number of tokens per GPU matters most.} Decode steps (64 tokens per GPU) have at most
-        \DecIdentMax\% identical and \DecExtraMax\% one-extra partners from 16 GPUs on; 16,384 training
+        \DecIdentMax\% identical partners and \DecTwoMax\% within $T = 2$ from 16 GPUs on; 16,384 training
         tokens per GPU raise identical partners at 64 GPUs to \TrBigIdentSixtyFour\%.
   \item \textbf{Overlap grows during pretraining}: at \DynGpus\ GPUs, identical partners rise from
         \DynIdentStart\% to \DynIdentEnd\%.
@@ -46,9 +48,10 @@ GPUs as another token, and how many overlap with another token on \emph{all dest
         source GPU (local experts need no transfer). Experts are placed in contiguous blocks: expert $e$
         on GPU $\lfloor e\,G/E \rfloor$ for $E$ experts and $G \in \{8,16,32,64,128\}$ GPUs.
         Shared experts are not dispatched and not counted.
-  \item \textbf{Overlap.} For two tokens, $\mathrm{extras}(A,B) = |A \cup B| - |A \cap B|$.
-        A token is \emph{identical} if another token on the same source GPU, at the same MoE layer, has
-        0 extras with it, and \emph{one-extra} if one has exactly 1 extra (one set is the other plus one GPU).
+  \item \textbf{Overlap.} For two tokens, $\mathrm{extras}(A,B) = |A \cup B| - |A \cap B|$. A token is
+        \emph{within $T$} if another token on the same source GPU, at the same MoE layer, has at most $T$
+        extras with it. $T = 0$ means an identical set; $T = 2$ includes identical sets, sets with one or two
+        more GPUs, and equal-size sets that differ in one GPU each.
         Reported shares are over all tokens and MoE layers. Tokens whose experts are all on the source GPU
         have no destinations and are left out. All counts are exact; tests check them against brute force.
   \item \textbf{Reference.} The same quantities under random routing (each token picks its top-$k$
@@ -79,7 +82,8 @@ GPUs as another token, and how many overlap with another token on \emph{all dest
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/overlap_vs_gpus.pdf}
-  \caption{Share of tokens with an identical (top) or one-extra (bottom) partner on the same source GPU.
+  \caption{Share of tokens with an identical partner (top) or a partner within $T = 2$ (bottom) on the same
+    source GPU.
     Dashed: random routing. Inference panels show the top-8 models (Llama-4 is in Table~\ref{tab:inference});
     training panels show the final checkpoints.}
   \label{fig:gpus}
@@ -88,15 +92,16 @@ GPUs as another token, and how many overlap with another token on \emph{all dest
 \begin{table}[t]
   \centering\footnotesize\setlength{\tabcolsep}{5pt}
   \input{tables/inference}
-  \caption{Inference: tokens (\%) with an identical / one-extra partner on the same source GPU, over all
-    MoE layers. Llama-4 routes to one expert, so a one-extra partner is impossible (--).}
+  \caption{Inference: tokens (\%) with an identical partner / a partner within $T = 2$ on the same source
+    GPU, over all MoE layers. Llama-4 routes to one expert, so any two of its tokens are within $T = 2$.}
   \label{tab:inference}
 \end{table}
 
 \begin{table}[t]
   \centering\footnotesize\setlength{\tabcolsep}{5pt}
   \input{tables/training}
-  \caption{Training (FLAME, final checkpoints): tokens (\%) with an identical / one-extra partner.
+  \caption{Training (FLAME, final checkpoints): tokens (\%) with an identical partner / a partner within
+    $T = 2$.
     512, 256 and 64 groups per model for 2,048, 4,096 and 16,384 tokens per GPU.}
   \label{tab:training}
 \end{table}
@@ -107,11 +112,9 @@ GPUs as another token, and how many overlap with another token on \emph{all dest
         16 GPUs (\RandPreIdentThirtyTwo\% at 32 GPUs). Real routing keeps a sizeable share that declines slowly:
         prefill \PreIdentSixtyFour\% at 64 GPUs and \PreIdentOneTwentyEight\% at 128 GPUs. These tokens are not
         concentrated on the first (template) tokens of prompts (checked for DeepSeek-R1 and Qwen3 at 64 GPUs).
-  \item \textbf{One extra versus identical.} One-extra partners outnumber identical ones up to 32 GPUs and fall
-        below them at 64--128 GPUs. There a token's experts almost always sit on different GPUs, so two sets
-        differ in size only when one token has an expert on the source GPU or two experts on one GPU.
+%WITHINTWO%
   \item \textbf{Tokens per GPU} (Tables~\ref{tab:inference}, \ref{tab:training}). With 256 decode tokens per GPU,
-        \DecBigIdentSixteen\% of tokens have an identical and \DecBigExtraSixteen\% a one-extra partner at
+        \DecBigIdentSixteen\% of tokens have an identical partner and \DecBigTwoSixteen\% one within $T = 2$ at
         16 GPUs. In training, going from 2,048 to 16,384 tokens per GPU raises identical partners at 64 GPUs
         from \TrSmallIdentSixtyFour\% to \TrBigIdentSixtyFour\%.
   \item \textbf{Models.} Qwen3 overlaps most among the inference models; smaller FLAME models overlap more than
@@ -125,8 +128,8 @@ GPUs as another token, and how many overlap with another token on \emph{all dest
         \QwenLayerRange\% across Qwen3's layers (prefill) and \FlameLayerRange\% across FLAME 1.7B's.
         Per-layer counts are in \texttt{results/}.
   \item \textbf{Training dynamics} (Fig.~\ref{fig:training}). From the first to the final checkpoint, at
-        \DynGpus\ GPUs, identical partners rise from \DynIdentStart\% to \DynIdentEnd\% and one-extra partners
-        from \DynExtraStart\% to \DynExtraEnd\%, mostly in the first half of training.
+        \DynGpus\ GPUs, identical partners rise from \DynIdentStart\% to \DynIdentEnd\% and partners within
+        $T = 2$ from \DynTwoStart\% to \DynTwoEnd\%, mostly in the first half of training.
 \end{itemize}
 
 \begin{figure}[!b]
@@ -137,6 +140,39 @@ GPUs as another token, and how many overlap with another token on \emph{all dest
     every layer, about 2\% at neighbouring checkpoints); not connected to the line.}
   \label{fig:training}
 \end{figure}
+
+\section{Multicast trees and per-link batching}
+\label{sec:multicast}
+
+Each token is now sent from its source GPU along a multicast tree to its destination GPUs. Tokens leaving
+the source on the same outgoing link can share a transfer (a \emph{batch}) when they are going to similar
+destinations \emph{below that link}. How large are these batches?
+
+\begin{itemize}
+  \setlength{\itemsep}{1pt}
+  \item \textbf{Network.} Random $d$-regular graphs (expanders) with $d \in \{4, 8\}$, three graphs (seeds) per
+        GPU count; GPU $i$ is node $i$; experts are placed as above. Their second adjacency eigenvalues lie
+        within 0.03 of the Ramanujan bound $2\sqrt{d-1}$ or below it; diameters are 2--7 ($d=4$) and 2--4 ($d=8$).
+        An 8-node graph cannot have degree 8, so that point is missing.
+  \item \textbf{Tree.} A Steiner tree from the source to the token's destination set, built by the
+        shortest-path heuristic: start from the source and repeatedly attach the destination closest to the
+        tree along a shortest path (ties: smaller node ids). It is at most twice the optimal size.
+  \item \textbf{Branch sets and batch rule.} Each child of the source in the tree is an outgoing link; the
+        token's \emph{branch set} on that link is its destinations below the child. Tokens on one link may form
+        a batch when, for the batch as a whole, $|\bigcup - \bigcap|$ of their branch sets is at most $T$,
+        with $T \in \{0, 2, 4\}$.
+  \item \textbf{Greedy batch merging.} Finding the fewest batches is a set-partitioning problem, so batches
+        are formed greedily, per link: (1) tokens with identical branch sets form one batch (this is the
+        $T = 0$ result); (2) these batches are visited from the largest to the smallest, and each is merged
+        into the already formed batch for which the merged $|\bigcup - \bigcap|$ is smallest, if that is at
+        most $T$ (ties: the larger batch); otherwise it stays a batch of its own.
+  \item \textbf{Statistics.} The sizes of all batches on all outgoing links of all GPUs (over all groups and
+        MoE layers) are pooled into one histogram per setting and graph. We report the mean, the median and the
+        share of single-token batches, and their spread across the three graphs. Groups are as above: prefill
+        4,096 and decode 64 or 256 tokens per GPU, training 4,096 (final checkpoints).
+\end{itemize}
+
+%MCRESULTS%
 
 \section{Caveats}
 
