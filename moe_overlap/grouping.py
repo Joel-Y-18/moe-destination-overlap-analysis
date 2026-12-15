@@ -37,17 +37,22 @@ def _check_same_layers(traces: list[RequestTrace]) -> None:
         raise ValueError("requests have different MoE layers; group requests of one model only")
 
 
+def chunk_groups(stream: np.ndarray, tokens_per_gpu: int, n_gpus: int, phase: str,
+                 drop_last: bool = True) -> Iterator[Group]:
+    """Consecutive chunks of a token stream [L, T, k], one chunk per source GPU."""
+    total = stream.shape[1]
+    n_chunks = total // tokens_per_gpu if drop_last else -(-total // tokens_per_gpu)
+    for i in range(n_chunks):
+        yield Group(phase, i, i % n_gpus, stream[:, i * tokens_per_gpu:(i + 1) * tokens_per_gpu])
+
+
 def prefill_groups(traces: list[RequestTrace], tokens_per_gpu: int, n_gpus: int,
                    drop_last: bool = True) -> Iterator[Group]:
     _check_same_layers(traces)
     if not traces:
         return
     stream = np.concatenate([t.prefill for t in traces], axis=1)  # [L, T_total, k]
-    total = stream.shape[1]
-    n_chunks = total // tokens_per_gpu if drop_last else -(-total // tokens_per_gpu)
-    for i in range(n_chunks):
-        chunk = stream[:, i * tokens_per_gpu:(i + 1) * tokens_per_gpu]
-        yield Group("prefill", i, i % n_gpus, chunk)
+    yield from chunk_groups(stream, tokens_per_gpu, n_gpus, "prefill", drop_last)
 
 
 def decode_groups(traces: list[RequestTrace], batch_size: int, n_gpus: int) -> Iterator[Group]:

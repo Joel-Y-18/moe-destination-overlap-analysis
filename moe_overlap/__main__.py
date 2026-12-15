@@ -8,7 +8,7 @@ import statistics
 import sys
 from pathlib import Path
 
-from . import hf, manifest, models, run as run_mod, traces
+from . import flame, hf, manifest, models, run as run_mod, traces
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LISTING = ROOT / "data" / "listing.json"
@@ -92,7 +92,24 @@ def cmd_run(a):
     cfg = run_mod.Config.load(a.config, ROOT)
     if a.models:
         cfg.models = a.models
-    n = run_mod.run(cfg, a.out, pilot_only=a.pilot_only, limit=a.limit)
+    n = run_mod.run_inference(cfg, a.out, pilot_only=a.pilot_only, limit=a.limit)
+    print(f"{n} rows -> {a.out}")
+
+
+def cmd_flame_fetch(a):
+    cfg = run_mod.Config.load(a.config, ROOT)
+    flame.fetch(cfg.flame_models, cfg.flame_dir, cfg.flame_row_group, workers=a.workers)
+
+
+def cmd_train(a):
+    cfg = run_mod.Config.load(a.config, ROOT)
+    n = run_mod.run_training(cfg, a.out)
+    print(f"{n} rows -> {a.out}")
+
+
+def cmd_baseline(a):
+    cfg = run_mod.Config.load(a.config, ROOT)
+    n = run_mod.run_baseline(cfg, a.out)
     print(f"{n} rows -> {a.out}")
 
 
@@ -125,13 +142,28 @@ def main(argv=None):
         s.add_argument("--limit", type=int, help="inspect: at most this many requests per model")
         s.set_defaults(func=func)
 
-    s = sub.add_parser("run", help="compute per-layer overlap counts over the config grid")
+    s = sub.add_parser("run", help="inference traces: per-layer overlap counts over the config grid")
     s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
-    s.add_argument("--out", type=Path, default=ROOT / "results" / "overlap_counts.csv")
+    s.add_argument("--out", type=Path, default=ROOT / "results" / "inference_counts.csv")
     s.add_argument("--models", nargs="+")
     s.add_argument("--pilot-only", action="store_true")
-    s.add_argument("--limit", type=int, help="at most this many requests per model and benchmark (smoke tests)")
+    s.add_argument("--limit", type=int, help="at most this many requests per model and request stream (smoke tests)")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("flame-fetch", help="download the FLAME-MoE training-trace slices named in the config")
+    s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
+    s.add_argument("--workers", type=int, default=8)
+    s.set_defaults(func=cmd_flame_fetch)
+
+    s = sub.add_parser("train", help="FLAME-MoE training traces: per-layer overlap counts")
+    s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
+    s.add_argument("--out", type=Path, default=ROOT / "results" / "training_counts.csv")
+    s.set_defaults(func=cmd_train)
+
+    s = sub.add_parser("baseline", help="random-routing reference for the config grid")
+    s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
+    s.add_argument("--out", type=Path, default=ROOT / "results" / "baseline_counts.csv")
+    s.set_defaults(func=cmd_baseline)
 
     a = p.parse_args(argv)
     a.func(a)

@@ -1,0 +1,164 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath,graphicx,booktabs,xcolor,caption,microtype}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+\input{numbers}
+
+\title{\vspace{-2.2em}Destination-set overlap of MoE tokens that share a source GPU}
+\author{}
+\date{\vspace{-2.5em}\today}
+
+\begin{document}
+\maketitle
+\vspace{-1em}
+
+\paragraph{Question.}
+In expert-parallel MoE, each token is dispatched to the GPUs that host its top-$k$ experts.
+For the tokens that sit on the same source GPU, how many have \emph{exactly the same} set of destination
+GPUs as another token, and how many overlap with another token on \emph{all destinations but one}?
+
+\paragraph{Answer.}
+\begin{itemize}
+  \setlength{\itemsep}{1pt}
+  \item \textbf{At 8 GPUs the overlap is combinatorial.} Nearly every token in a 4,096-token group has an
+        identical partner, under real and random routing alike: a top-8 token can only reach the 7 other GPUs.
+  \item \textbf{From 32 GPUs on, real routing overlaps far more than chance.}
+        Inference prefill (4,096 tokens per GPU): \PreIdentThirtyTwo\% of tokens have an identical partner at
+        32 GPUs and \PreIdentSixtyFour\% at 64 GPUs (random: \RandPreIdentThirtyTwo\% and 0\%);
+        \PreExtraThirtyTwo\% and \PreExtraSixtyFour\% have a one-extra partner.
+        Training (4,096 tokens per GPU): \TrIdentThirtyTwo\% and \TrIdentSixtyFour\% identical,
+        \TrExtraThirtyTwo\% and \TrExtraSixtyFour\% one-extra.
+  \item \textbf{The number of tokens per GPU matters most.} Decode steps (64 tokens per GPU) have at most
+        \DecIdentMax\% identical and \DecExtraMax\% one-extra partners from 16 GPUs on; 16,384 training
+        tokens per GPU raise identical partners at 64 GPUs to \TrBigIdentSixtyFour\%.
+  \item \textbf{Overlap grows during pretraining}: at \DynGpus\ GPUs, identical partners rise from
+        \DynIdentStart\% to \DynIdentEnd\%.
+\end{itemize}
+
+\section{Method}
+
+\begin{itemize}
+  \setlength{\itemsep}{1pt}
+  \item \textbf{Destination set.} $D(t)$ is the set of GPUs hosting token $t$'s routed experts, without its
+        source GPU (local experts need no transfer). Experts are placed in contiguous blocks: expert $e$
+        on GPU $\lfloor e\,G/E \rfloor$ for $E$ experts and $G \in \{8,16,32,64,128\}$ GPUs.
+        Shared experts are not dispatched and not counted.
+  \item \textbf{Overlap.} For two tokens, $\mathrm{extras}(A,B) = |A \cup B| - |A \cap B|$.
+        A token is \emph{identical} if another token on the same source GPU, at the same MoE layer, has
+        0 extras with it, and \emph{one-extra} if one has exactly 1 extra (one set is the other plus one GPU).
+        Reported shares are over all tokens and MoE layers. Tokens whose experts are all on the source GPU
+        have no destinations and are left out. All counts are exact; tests check them against brute force.
+  \item \textbf{Reference.} The same quantities under random routing (each token picks its top-$k$
+        experts uniformly at random). It shows the overlap that the group size and GPU count give by chance.
+\end{itemize}
+
+\section{Data}
+
+\begin{itemize}
+  \setlength{\itemsep}{1pt}
+  \item \textbf{Inference} (serving): per-token expert traces of DeepSeek-R1 (256 experts, top-8),
+        Qwen3-235B (128, top-8), Kimi-K2 (384, top-8) and Llama-4 Maverick (128, top-1) on benchmark prompts
+        (MMLU, MMLU-zh, Chinese-SimpleQA, LiveCodeBench, HellaSwag, HuggingFaceH4)~[1].
+        Representative subset: 830 requests per model (3.4\% of the 199\,GB dataset), the same questions for
+        every model, benchmarks mixed. The traces do not record batching, so it is modelled:
+        \emph{prefill}, prompts concatenated and cut into 4,096 tokens per GPU
+        (\PrefillGroupsMin--\PrefillGroupsMax\ groups per model);
+        \emph{decode}, continuous batching with 64 or 256 concurrent requests per GPU, one generated token
+        per request and step (\DecodeGroupsMin--\DecodeGroupsMax\ steps per model at 64).
+  \item \textbf{Training}: FLAME-MoE pretraining traces~[2], three models (290M, 721M and 1.7B active
+        parameters; 64 routed experts, top-6, plus 2 shared), 11 checkpoints each. Each checkpoint routes the
+        same 1,048,576 tokens (512 sequences of 2,048); a GPU holds 1, 2 or 8 whole sequences
+        (2,048, 4,096 or 16,384 tokens). 64 experts allow at most 64 GPUs.
+\end{itemize}
+
+\section{Results}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/overlap_vs_gpus.pdf}
+  \caption{Share of tokens with an identical (top) or one-extra (bottom) partner on the same source GPU.
+    Dashed: random routing. Inference panels show the top-8 models (Llama-4 is in Table~\ref{tab:inference});
+    training panels show the final checkpoints.}
+  \label{fig:gpus}
+\end{figure}
+
+\begin{table}[t]
+  \centering\footnotesize\setlength{\tabcolsep}{5pt}
+  \input{tables/inference}
+  \caption{Inference: tokens (\%) with an identical / one-extra partner on the same source GPU, over all
+    MoE layers. Llama-4 routes to one expert, so a one-extra partner is impossible (--).}
+  \label{tab:inference}
+\end{table}
+
+\begin{table}[t]
+  \centering\footnotesize\setlength{\tabcolsep}{5pt}
+  \input{tables/training}
+  \caption{Training (FLAME, final checkpoints): tokens (\%) with an identical / one-extra partner.
+    512, 256 and 64 groups per model for 2,048, 4,096 and 16,384 tokens per GPU.}
+  \label{tab:training}
+\end{table}
+
+\begin{itemize}
+  \setlength{\itemsep}{2pt}
+  \item \textbf{Real versus random} (Fig.~\ref{fig:gpus}). Random routing loses almost all identical sets beyond
+        16 GPUs (\RandPreIdentThirtyTwo\% at 32 GPUs). Real routing keeps a sizeable share that declines slowly:
+        prefill \PreIdentSixtyFour\% at 64 GPUs and \PreIdentOneTwentyEight\% at 128 GPUs. These tokens are not
+        concentrated on the first (template) tokens of prompts (checked for DeepSeek-R1 and Qwen3 at 64 GPUs).
+  \item \textbf{One extra versus identical.} One-extra partners outnumber identical ones up to 32 GPUs and fall
+        below them at 64--128 GPUs. There a token's experts almost always sit on different GPUs, so two sets
+        differ in size only when one token has an expert on the source GPU or two experts on one GPU.
+  \item \textbf{Tokens per GPU} (Tables~\ref{tab:inference}, \ref{tab:training}). With 256 decode tokens per GPU,
+        \DecBigIdentSixteen\% of tokens have an identical and \DecBigExtraSixteen\% a one-extra partner at
+        16 GPUs. In training, going from 2,048 to 16,384 tokens per GPU raises identical partners at 64 GPUs
+        from \TrSmallIdentSixtyFour\% to \TrBigIdentSixtyFour\%.
+  \item \textbf{Models.} Qwen3 overlaps most among the inference models; smaller FLAME models overlap more than
+        larger ones. DeepSeek-R1 routes each token to at most 4 of 8 expert groups, which concentrates
+        destinations while a group spans at most 2 GPUs. At 8 GPUs its tokens reach \DeepSeekDestEight\ GPUs on
+        average (random \RandDestEight), and at 16 GPUs \DeepSeekIdentSixteen\% have an identical partner
+        (random \RandPreIdentSixteen\%). From 32 GPUs on it is close to Kimi-K2.
+        Llama-4 (top-1): \LlamaDecIdentOneTwentyEight\% of decode tokens share their single destination with
+        another token at 128 GPUs (random \RandLlamaDecIdentOneTwentyEight\%).
+  \item \textbf{Layers.} Overlap varies strongly by layer: at 64 GPUs, identical partners range over
+        \QwenLayerRange\% across Qwen3's layers (prefill) and \FlameLayerRange\% across FLAME 1.7B's.
+        Per-layer counts are in \texttt{results/}.
+  \item \textbf{Training dynamics} (Fig.~\ref{fig:training}). From the first to the final checkpoint, at
+        \DynGpus\ GPUs, identical partners rise from \DynIdentStart\% to \DynIdentEnd\% and one-extra partners
+        from \DynExtraStart\% to \DynExtraEnd\%, mostly in the first half of training.
+\end{itemize}
+
+\begin{figure}[!b]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/training_dynamics.pdf}
+  \caption{Training dynamics at \DynGpus\ GPUs, 4,096 tokens per GPU. Dashed: random routing. Hollow marker:
+    FLAME 1.7B checkpoint 3300, whose trace shows collapsed routing (one expert takes 14--17\% of selections in
+    every layer, about 2\% at neighbouring checkpoints); not connected to the line.}
+  \label{fig:training}
+\end{figure}
+
+\section{Caveats}
+
+\begin{itemize}
+  \setlength{\itemsep}{1pt}
+  \item Placement and co-location are modelled. A load-balancing placement (e.g.\ EPLB) or different batching
+        changes the numbers. The source GPU of a group is arbitrary (round-robin).
+  \item The inference prompts are short: median 12--110 tokens. About a quarter of MMLU prompts are recorded
+        with $\le$10 tokens, so some may be truncated in the traces. A 4,096-token prefill group therefore mixes
+        many requests. DeepSeek-R1 and Qwen3 are quantized checkpoints (AWQ 4-bit, FP8).
+  \item The FLAME models are small research models trained from scratch; frontier-model training may route
+        differently.
+\end{itemize}
+
+\paragraph{Reproduction.} Counts: \texttt{python -m moe\_overlap run}, \texttt{train}, \texttt{baseline};
+figures, tables and numbers: \texttt{report/make\_assets.py}; see \texttt{README.md}.
+
+\paragraph{References.}
+{\footnotesize
+[1] Z.~Yu et al., \emph{Patterns behind Chaos: Forecasting Data Movement for Efficient Large-Scale MoE LLM Inference},
+arXiv:2510.05497; traces: \texttt{huggingface.co/datasets/core12345/MoE\_expert\_selection\_trace}.\par
+[2] H.~Kang, Z.~Yu, C.~Xiong, \emph{FLAME-MoE: A Transparent End-to-End Research Platform for Mixture-of-Experts Language
+Models}, arXiv:2505.20225; traces: \texttt{huggingface.co/datasets/CMU-FLAME/FLAME-MoE-Traces}.\par}
+
+\end{document}

@@ -46,8 +46,9 @@ tokens_per_gpu = [32]
 batch_size = [2]
 """)
     cfg = run.Config.load(tmp_path / "exp.toml", tmp_path)
+    cfg.group_by = "benchmark"
     out = tmp_path / "out.csv"
-    n_rows = run.run(cfg, out)
+    n_rows = run.run_inference(cfg, out)
     got = list(csv.DictReader(open(out)))
     assert len(got) == n_rows > 0
     assert {r["n_gpus"] for r in got} == {"8", "64", "128"}      # 100 does not divide 128 experts

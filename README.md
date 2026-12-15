@@ -6,19 +6,32 @@ source GPU before expert-parallel dispatch:
 1. how many tokens have the **same set of destination GPUs**, and
 2. how many overlap on **all destinations except one**,
 
-for 8, 16, 32, 64 and 128 GPUs.
+for 8 to 128 GPUs, in inference (serving) and training.
 
-**Status: set up, not measured.** The pilot data is downloaded and validated, and
-the pipeline has been smoke-tested on it. No measurement has been run yet.
+**Report: [`report/report.pdf`](report/report.pdf)** (3 pages). In short:
+
+* At 8 GPUs nearly every token has an identical partner, under real and random
+  routing alike, so that regime says little about routing.
+* From 32 GPUs on, real routing overlaps far more than chance. At 64 GPUs with
+  4,096 tokens per GPU:
+  * inference prefill: 5–16% of tokens have an identical partner
+  * training: 15–23%
+  * random routing: 0%
+* Overlap scales with the number of tokens per GPU and grows during pretraining.
+
+Per-layer counts and summaries are in [`results/`](results/).
 
 ## Data
 
-[`core12345/MoE_expert_selection_trace`](https://huggingface.co/datasets/core12345/MoE_expert_selection_trace),
+**Inference:** [`core12345/MoE_expert_selection_trace`](https://huggingface.co/datasets/core12345/MoE_expert_selection_trace),
 released with *Patterns behind Chaos* ([arXiv 2510.05497](https://arxiv.org/abs/2510.05497)).
 One JSON file per request: the experts chosen at every MoE layer for every
 prompt token (prefill) and for up to 128 generated tokens. 118,009 requests,
 199 GB, prompts from MMLU (English and Chinese), Chinese-SimpleQA,
-LiveCodeBench, HellaSwag and HuggingFaceH4.
+LiveCodeBench, HellaSwag and HuggingFaceH4. The files are gated (approval is
+automatic): accept the terms on the dataset page, then provide a read token.
+In the cloud environment it is a network secret for `huggingface.co`;
+elsewhere, `export HF_TOKEN=...`.
 
 | model key | checkpoint | routed experts | top-k | MoE layers |
 |---|---|---|---|---|
@@ -27,130 +40,93 @@ LiveCodeBench, HellaSwag and HuggingFaceH4.
 | `kimi-k2` | Kimi-K2-Thinking | 384 | 8 | 60 of 61 |
 | `llama4-maverick` | Llama-4-Maverick-17B-128E-Instruct | 128 | 1 | 24 of 48 |
 
-Expert counts, top-k and layer counts come from the checkpoints' configs.
-`inspect` confirmed them on all 920 pilot files. DeepSeek-R1, Kimi-K2 and
-Llama-4 also have one shared expert each; it is not in the traces.
+Subset (`manifests/subset_v1.csv`):
+* 3,320 requests (6.7 GB, 3.4% of the dataset), i.e. 830 per model.
+* Within each benchmark, every model gets the same questions.
+* MMLU is spread over its 57 subjects.
+* Regenerate with `python -m moe_overlap listing && python -m moe_overlap manifest`.
 
-The traces contain expert ids only: **no expert-to-GPU placement and no record
-of which tokens shared a GPU.** Both are modelled (below). Llama-4 routes each
-token to one expert, so "all but one" is degenerate there.
+**Training:** [`CMU-FLAME/FLAME-MoE-Traces`](https://huggingface.co/datasets/CMU-FLAME/FLAME-MoE-Traces),
+from FLAME-MoE ([arXiv 2505.20225](https://arxiv.org/abs/2505.20225)).
+* Models: 290M, 721M and 1.7B active parameters, each with 64 routed experts
+  (top-6) plus 2 shared experts.
+* Checkpoints: 11 per model.
+* Every checkpoint routes the same 52M-token stream of 2,048-token sequences.
+* We read one 1,048,576-token block (512 sequences) per checkpoint and layer,
+  expert ids only, about 5 MB each.
+* The files are public.
 
-### What the pilot showed about the data
-
-* **Prompts are short.**
-  * Median recorded prompt length:
-    * MMLU and Chinese-SimpleQA: about 12–20 tokens
-    * LiveCodeBench and HuggingFaceH4: about 80–110 tokens
-    * HellaSwag: about 220 tokens
-  * The maximum is about 500 tokens.
-  * A model's pilot has about 13k prompt tokens (Llama-4: 22k), i.e. only 3–5 prefill groups of 4096 tokens.
-* **Generation is capped at 128 tokens**, and almost every request reaches the cap.
-  Decode groups are plentiful: about 400–460 groups of 64 tokens per model in the pilot.
-* **Some prompts look truncated.** About a quarter of MMLU prompts are recorded
-  with ≤10 tokens and 8% with ≤5. The recorded prefill may exclude prompt tokens
-  the serving engine did not recompute (e.g. a cached prefix). Unconfirmed.
-* **12 of 230 DeepSeek-R1 pilot files end with an incomplete decode step** (some
-  layers missing). The parser drops that step and `inspect` reports it.
-
-### Access
-
-The data files are gated (approval is automatic):
-
-1. With your Hugging Face account, open the dataset page and accept the terms.
-2. Provide a read token of that account. In the cloud environment it is stored
-   as a network secret for `huggingface.co` and the proxy adds it to requests.
-   Elsewhere, `export HF_TOKEN=...`.
-
-The file listing is public, so `listing` and `manifest` work without access.
-
-## Representative subset
-
-`manifests/subset_v1.csv` (committed): **3,320 request files, 6.7 GB (3.4% of
-the dataset)**; the pilot is 920 files, 1.9 GB.
-
-* Within a benchmark, every model gets the **same questions** (file paths line
-  up across models), so model differences are not prompt differences.
-* 200 questions per benchmark (all 30 for HuggingFaceH4). MMLU is spread over
-  all 57 subjects (3–4 each). Chinese MMLU has only 8 subjects common to all
-  four models.
-* The pilot is the first 50 questions per benchmark of the same seeded order.
-
-Regenerate with `python -m moe_overlap listing && python -m moe_overlap manifest`.
+Pilot findings about the inference data:
+* Prompts are short: median 12–110 tokens, maximum about 500.
+* About a quarter of MMLU prompts are recorded with ≤10 tokens, so some may be truncated.
+* A few DeepSeek-R1 files end with an incomplete decode step; the parser drops it.
+* FLAME 1.7B checkpoint 3300 has collapsed routing in every layer (an outlier).
 
 ## Modelling choices
 
-Set in `configs/experiment.toml`.
+Set in `configs/experiment.toml`. The traces contain expert ids only, so
+placement and co-location are modelled.
 
-* **Placement**: contiguous blocks, expert `e` on GPU `e // (n_experts / n_gpus)`.
-  This is the default in SGLang and Qwen and the "Default" placement in the
-  paper's 8xH100 experiment. GPU counts: **8, 16, 32, 64, 128**. All four expert
-  counts divide by 128, so at 128 GPUs each GPU hosts:
-  * Qwen3 and Llama-4: 1 expert
-  * DeepSeek-R1: 2 experts
-  * Kimi-K2: 3 experts
-* **The source GPU is left out** of every destination set: a token's local
-  experts need no transfer. Tokens with all experts local have an empty set.
-  They are counted in `empty` and left out of all other counts.
-* **Tokens on one source GPU**. The number per GPU is a setting, not something
-  in the data. It is the same for every group of a setting: partial groups are
-  dropped.
-  * prefill: prompts concatenated in manifest order and cut into chunks of
-    `tokens_per_gpu` (default 4096), like chunked prefill; the paper fills
-    batches the same way.
-  * decode: continuous batching with `batch_size` concurrent requests (default
-    64); a finished request's slot takes the next request.
-  * Default values are placeholders. With 4096 tokens the subset yields few
-    prefill groups (see above).
+* **Placement**: contiguous blocks, expert `e` on GPU `e // (n_experts / n_gpus)`,
+  for 8, 16, 32, 64 and 128 GPUs. FLAME has only 64 experts, so it stops at 64.
+* **The source GPU is left out** of every destination set. Tokens whose experts
+  are all local are counted in `empty` and left out of all other counts.
+* **Tokens on one source GPU**:
+  * inference prefill: a model's requests from all benchmarks, interleaved,
+    with prompts concatenated and cut into 4,096 tokens per GPU;
+  * inference decode: continuous batching with 64 or 256 concurrent requests per GPU;
+  * training: 1, 2 or 8 whole 2,048-token sequences per GPU.
+* **Random-routing baseline**: the same grid with uniformly random top-k experts.
 
 ## Metrics
 
 For two tokens on the same source GPU (same group, same MoE layer) with
-destination sets A and B:
-
-    extras(A, B) = |A ∪ B| - |A ∩ B|
+destination sets A and B, `extras(A, B) = |A ∪ B| - |A ∩ B|`:
 
 * **identical**: extras = 0
-* **one extra** (overlap on all destinations except one): extras = 1, i.e. one
-  set is the other plus one GPU. Sets of equal size that differ in one GPU have
-  extras = 2 and are not counted.
+* **one extra** (overlap on all destinations except one): extras = 1
 
-The output has one row per model, benchmark, phase, setting, GPU count and
-layer. It holds additive counts:
+The result files have one row per model, setting, GPU count and layer, with additive counts:
 
-* `tok_identical`, `tok_one_extra`, `tok_within_one`: tokens with at least one partner at 0 / exactly 1 / at most 1 extras
-* `pairs_identical`, `pairs_one_extra` and `pairs`: unordered token pairs
+* `tok_identical`, `tok_one_extra`, `tok_within_one`: tokens with at least one such partner in their group
+* `pairs_*` and `pairs`: token pairs
 * `tokens`, `empty`, `distinct_sets`, `dest_sum`, `groups`
 
-Sum the rows over any dimension, then take ratios. The counts are exact. They
-come from hashing sets and their "minus one GPU" variants, not from comparing
-all pairs. Tests check them against a brute-force reference.
+Sum the rows, then take ratios. The counts are exact (sets are hashed together
+with their "minus one GPU" variants). Tests check them against brute force.
 
 ## Usage
 
 ```bash
 pip install -r requirements.txt
-python -m moe_overlap download --pilot-only   # needs dataset access
-python -m moe_overlap inspect --pilot-only    # checks the traces against the model specs
-python -m moe_overlap run --config configs/smoke.toml --pilot-only --limit 10 --out results/smoke.csv  # smoke test
-python -m moe_overlap run --pilot-only        # pilot measurement -> results/overlap_counts.csv
+python -m moe_overlap download            # inference subset (needs dataset access)
+python -m moe_overlap flame-fetch         # training-trace slices
+python -m moe_overlap run                 # -> results/inference_counts.csv
+python -m moe_overlap train               # -> results/training_counts.csv
+python -m moe_overlap baseline            # -> results/baseline_counts.csv
+python report/make_assets.py              # figures, tables, numbers; results/summary_*.csv
+(cd report && latexmk -pdf report.tex)    # report/report.pdf
 python -m pytest -q
 ```
 
-On this 4-CPU container, one group-layer takes:
-* at 8–64 GPUs: about 1 ms for 4096 prefill tokens and 0.1 ms for 64 decode tokens
-* at 128 GPUs: 27 ms / 0.6 ms, because the sets no longer fit in one 64-bit word
+On this 4-CPU container, `run` took about 11 minutes and `train` about 14; `baseline` is quicker.
 
-So the pilot takes a few minutes, and the full subset is about 4× that.
+* `inspect --pilot-only` checks downloaded traces against the model specs.
+* `configs/smoke.toml` runs the pipeline on a few requests.
 
 ## Layout
 
-* `moe_overlap/hf.py`: dataset listing and downloads
+* `moe_overlap/hf.py`: inference dataset listing and downloads
+* `moe_overlap/flame.py`: training traces (partial parquet reads)
 * `moe_overlap/manifest.py`: stratified subset
 * `moe_overlap/traces.py`: request JSON → per-layer arrays, checked against the model specs
 * `moe_overlap/models.py`: model specs
 * `moe_overlap/placement.py`: expert → GPU
-* `moe_overlap/grouping.py`: tokens per source GPU (prefill chunks, decode batches)
-* `moe_overlap/overlap.py`: destination sets and overlap counts
-* `moe_overlap/run.py`: experiment grid → CSV
-* `configs/experiment.toml`: measurement grid; `configs/smoke.toml`: small groups for smoke tests
+* `moe_overlap/grouping.py`: tokens per source GPU
+* `moe_overlap/overlap.py`: destination sets and exact overlap counts
+* `moe_overlap/baseline.py`: random-routing reference
+* `moe_overlap/run.py`: experiment drivers → CSV
+* `configs/`: experiment and smoke-test grids
+* `report/`: LaTeX report and its asset generator (figures and tables are generated, not hand-edited)
+* `results/`: per-layer counts and summaries
 * `tests/`: unit tests incl. brute-force cross-check

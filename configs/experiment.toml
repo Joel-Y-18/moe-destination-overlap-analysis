@@ -1,5 +1,7 @@
-# Experiment grid for `python -m moe_overlap run`. Paths are relative to the repo root.
-# The batching values below are placeholders to be agreed before the real measurement.
+# Experiment grid. Paths are relative to the repo root.
+#   python -m moe_overlap run        # inference traces  -> results/inference_counts.csv
+#   python -m moe_overlap train      # training traces   -> results/training_counts.csv
+#   python -m moe_overlap baseline   # random routing    -> results/baseline_counts.csv
 
 [data]
 manifest = "manifests/subset_v1.csv"
@@ -8,15 +10,25 @@ cache_dir = "data/cache"
 
 [grid]
 models = ["deepseek-r1", "qwen3-235b", "kimi-k2", "llama4-maverick"]
-# Expert-parallel GPU counts. All four expert counts (256, 128, 384, 128) divide by each of these.
+# Expert-parallel GPU counts; skipped where they do not divide the expert count (FLAME: 64 experts).
 n_gpus = [8, 16, 32, 64, 128]
 # Leave the source GPU out of every destination set (local experts need no transfer).
 exclude_source = true
+# "model": a model's requests from all benchmarks form one stream (interleaved by sampling rank).
+# Prompts are short, so per-benchmark prefill streams would give too few 4096-token groups.
+group_by = "model"
 
 [prefill]
-# Prompt tokens per source GPU (prompts concatenated in manifest order, chunked).
+# Prompt tokens per source GPU (prompts concatenated, chunked).
 tokens_per_gpu = [4096]
 
 [decode]
-# Concurrent requests per source GPU (continuous batching).
-batch_size = [64]
+# Concurrent requests per source GPU (continuous batching), i.e. tokens per decode step.
+batch_size = [64, 256]
+
+[training]
+models = ["flame-290m", "flame-721m", "flame-1.7b"]
+data_dir = "data/flame"
+row_group = 0                          # 1,048,576 tokens = 512 sequences of 2,048
+tokens_per_gpu = [4096]                # 2 sequences per GPU, every checkpoint
+final_tokens_per_gpu = [2048, 16384]   # 1 and 8 sequences per GPU, final checkpoint only

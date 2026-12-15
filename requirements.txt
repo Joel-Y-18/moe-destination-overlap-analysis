@@ -1,4 +1,9 @@
 numpy>=2.0
 pytest>=8
-# optional: faster JSON parsing of the trace files
+# FLAME-MoE training traces (partial parquet reads from Hugging Face)
+pyarrow>=15
+huggingface_hub>=0.30
+# figures for the report
+matplotlib>=3.8
+# optional: faster JSON parsing of the inference trace files
 orjson>=3.9
