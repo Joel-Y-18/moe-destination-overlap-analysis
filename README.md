@@ -12,16 +12,22 @@ source GPU before expert-parallel dispatch:
 
 for 8 to 128 GPUs, in inference (serving) and training.
 
-**Report: [`report/report.pdf`](report/report.pdf)** (3 pages). In short:
+**Report: [`report/report.pdf`](report/report.pdf)** (5 pages). In short:
 
 * At 8 GPUs nearly every token has an identical partner, under real and random
   routing alike, so that regime says little about routing.
 * From 32 GPUs on, real routing overlaps far more than chance. At 64 GPUs with
   4,096 tokens per GPU:
-  * inference prefill: 5–16% of tokens have an identical partner
-  * training: 15–23%
-  * random routing: 0%
+  * inference prefill: 5–16% of tokens have an identical partner, 16–57% one
+    within T = 2
+  * training: 15–23% identical, 60–73% within T = 2
+  * random routing: 0% identical, 0–2% within T = 2
 * Overlap scales with the number of tokens per GPU and grows during pretraining.
+* Multicast batching on expanders: at T = 0, from 32 GPUs on, 79–96% of
+  per-link batches hold a single token (top-8 models). At 64 GPUs on degree-8
+  expanders, DeepSeek-R1 prefill batches average 2.2 tokens at T = 0 and 4.2 at
+  T = 4. Degree 8 batches more than degree 4, and the three random graphs per
+  size and degree agree within 9% from 32 GPUs on.
 
 Per-layer counts and summaries are in [`results/`](results/).
 

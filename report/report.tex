@@ -5,6 +5,13 @@
 \captionsetup{font=small,labelfont=bf,skip=4pt}
 \setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
+% let floats share pages with text instead of filling pages of their own
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{5}
 \input{numbers}
 
 \title{\vspace{-2.2em}Destination-set overlap of MoE tokens that share a source GPU}
@@ -38,8 +45,8 @@ then multicasts each token along a tree and batches tokens per outgoing link wit
         tokens per GPU raise identical partners at 64 GPUs to \TrBigIdentSixtyFour\%.
   \item \textbf{Overlap grows during pretraining}: at \DynGpus\ GPUs, identical partners rise from
         \DynIdentStart\% to \DynIdentEnd\%.
-  \item \textbf{Multicast trees on expanders} (Section~\ref{sec:multicast}): from 32 GPUs on, most per-link batches
-        hold one token. At 64 GPUs on degree-8 expanders, DeepSeek-R1 prefill batches average
+  \item \textbf{Multicast trees on expanders} (Section~\ref{sec:multicast}): at $T = 0$ and from 32 GPUs on,
+        \McSingleTZeroLo--\McSingleTZeroHi\% of per-link batches hold one token (top-8 models). At 64 GPUs on degree-8 expanders, DeepSeek-R1 prefill batches average
         \McPreDEightTZeroMean\ tokens at $T = 0$ and \McPreDEightTFourMean\ at $T = 4$. The three expanders of each size
         agree within \McRelSpreadMaxBig\%.
 \end{itemize}
@@ -94,6 +101,15 @@ then multicasts each token along a tree and batches tokens per outgoing link wit
   \label{fig:gpus}
 \end{figure}
 
+\begin{figure}[!tb]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/training_dynamics.pdf}
+  \caption{Training dynamics at \DynGpus\ GPUs, 4,096 tokens per GPU. Dashed: random routing. Hollow marker:
+    FLAME 1.7B checkpoint 3300, whose trace shows collapsed routing (one expert takes 14--17\% of selections in
+    every layer, about 2\% at neighbouring checkpoints); not connected to the line.}
+  \label{fig:training}
+\end{figure}
+
 \begin{table}[t]
   \centering\footnotesize\setlength{\tabcolsep}{5pt}
   \input{tables/inference}
@@ -140,14 +156,6 @@ then multicasts each token along a tree and batches tokens per outgoing link wit
         $T = 2$ from \DynTwoStart\% to \DynTwoEnd\%, mostly in the first half of training.
 \end{itemize}
 
-\begin{figure}[!b]
-  \centering
-  \includegraphics[width=0.85\textwidth]{figures/training_dynamics.pdf}
-  \caption{Training dynamics at \DynGpus\ GPUs, 4,096 tokens per GPU. Dashed: random routing. Hollow marker:
-    FLAME 1.7B checkpoint 3300, whose trace shows collapsed routing (one expert takes 14--17\% of selections in
-    every layer, about 2\% at neighbouring checkpoints); not connected to the line.}
-  \label{fig:training}
-\end{figure}
 
 \section{Multicast trees and per-link batching}
 \label{sec:multicast}
@@ -196,7 +204,7 @@ destinations \emph{below that link}. How large are these batches?
   \label{fig:mean}
 \end{figure}
 
-\begin{table}[t]
+\begin{table}[!tb]
   \centering\footnotesize\setlength{\tabcolsep}{4.5pt}
   \input{tables/multicast}
   \caption{All models at 64 GPUs: mean batch size / share of single-token batches (\%), pooled over the three
@@ -206,16 +214,17 @@ destinations \emph{below that link}. How large are these batches?
 
 \begin{itemize}
   \setlength{\itemsep}{2pt}
-  \item \textbf{From 32 GPUs on, most batches hold one token} (Fig.~\ref{fig:hist}, Table~\ref{tab:multicast}).
-        At 64 GPUs on degree-8 expanders, DeepSeek-R1 prefill links carry \McPreDEightTZeroMean\ tokens per batch
+  \item \textbf{At $T=0$, most batches hold one token from 32 GPUs on}: \McSingleTZeroLo--\McSingleTZeroHi\%
+        for the top-8 models (Fig.~\ref{fig:hist}, Table~\ref{tab:multicast}). At 64 GPUs on degree-8 expanders, DeepSeek-R1 prefill links carry \McPreDEightTZeroMean\ tokens per batch
         on average at $T=0$, and \McPreDEightTZeroSingle\% of batches are single tokens. Tolerance helps:
         $T=2$ gives \McPreDEightTTwoMean\ (\McPreDEightTTwoSingle\% single) and $T=4$ gives \McPreDEightTFourMean\
         (\McPreDEightTFourSingle\%). Training (FLAME 1.7B) is similar: \McTrDEightTZeroMean, \McTrDEightTTwoMean\
         and \McTrDEightTFourMean, with \McTrDEightTZeroSingle\%, \McTrDEightTTwoSingle\% and
         \McTrDEightTFourSingle\% single. Decode steps (64 tokens per GPU) stay mostly single tokens
         (\McDecDEightTFourSingle\% at $T=4$).
-  \item \textbf{The GPU count matters most} (Fig.~\ref{fig:mean}). With 16 GPUs, batches are several times
-        larger. With 8 GPUs (degree 4) a batch holds hundreds of tokens, because few destination sets exist.
+  \item \textbf{The GPU count matters most} (Fig.~\ref{fig:mean}). For prefill and training, batches at 16 GPUs
+        are \McRatioPTLo--\McRatioPTHi\ times larger than at 64 GPUs (decode: \McRatioDecLo--\McRatioDecHi), and at
+        8 GPUs (degree 4) they average \McEightLo--\McEightHi\ tokens, because few destination sets exist.
   \item \textbf{Degree 8 batches more than degree 4} for the top-8 models: \McPreDEightTZeroMean\ versus
         \McPreDFourTZeroMean\ tokens per batch at 64 GPUs and $T=0$ (prefill). With 8 neighbours, more
         destinations are one hop away, so more branch sets are a single GPU and repeat across tokens.
@@ -246,9 +255,7 @@ destinations \emph{below that link}. How large are these batches?
         so GPU numbering carries no locality.
 \end{itemize}
 
-\paragraph{Reproduction.} Counts: \texttt{python -m moe\_overlap run}, \texttt{train}, \texttt{baseline},
-\texttt{multicast};
-figures, tables and numbers: \texttt{report/make\_assets.py}; see \texttt{README.md}.
+\paragraph{Reproduction.} Commands and data access are in \texttt{README.md}.
 
 \paragraph{References.}
 {\footnotesize

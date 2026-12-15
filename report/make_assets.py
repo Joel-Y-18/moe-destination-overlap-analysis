@@ -408,7 +408,7 @@ def multicast_assets() -> None:
                         last = max(last, j)
                         break
     used_bins = BINS[:last] + [(BINS[last][0], 10 ** 9)]
-    fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.6), sharey=True)
+    fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.0), sharey=True)
     for col, (ds, m, ph, p, title) in enumerate(MC_SETTINGS):
         for row, d in enumerate([4, 8]):
             ax = axes[row, col]
@@ -450,7 +450,7 @@ def multicast_assets() -> None:
     plt.close(fig)
 
     # ---------- Figure 4: mean batch size vs GPUs, min-max over the three graphs ----------
-    fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.6), sharey=True)
+    fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.0), sharey=True)
     for col, (ds, m, ph, p, title) in enumerate(MC_SETTINGS):
         for row, d in enumerate([4, 8]):
             ax = axes[row, col]
@@ -540,7 +540,28 @@ def multicast_assets() -> None:
     ds_pre = ("inference", "deepseek-r1", "prefill", 4096)
     ds_dec = ("inference", "deepseek-r1", "decode", 64)
     fl = ("training", "flame-1.7b", "train", 4096)
+    # share of single-token batches at T = 0 from 32 GPUs on, top-8 models (Llama-4 is top-1)
+    single_t0 = sorted(a["pooled"]["single"] for k, a in across.items()
+                       if k[6] == 0 and k[4] >= 32 and not k[1].startswith("llama"))
+
+    # mean batch size at 16 GPUs relative to 64 GPUs, and at 8 GPUs, top-8 models
+    def ratios(decode):
+        return sorted(a["mean"] / across[k[:4] + (64,) + k[5:]]["mean"] for k, a in across.items()
+                      if k[4] == 16 and not k[1].startswith("llama") and (k[2] == "decode") == decode
+                      and k[:4] + (64,) + k[5:] in across)
+
+    r_pt, r_dec = ratios(False), ratios(True)
+    eight = sorted(a["mean"] for k, a in across.items()
+                   if k[4] == 8 and not k[1].startswith("llama") and k[2] != "decode")
     mac = [
+        macro("McSingleTZeroLo", f"{100 * single_t0[0]:.0f}"),
+        macro("McSingleTZeroHi", f"{100 * single_t0[-1]:.0f}"),
+        macro("McRatioPTLo", f"{r_pt[0]:.0f}"),
+        macro("McRatioPTHi", f"{r_pt[-1]:.0f}"),
+        macro("McRatioDecLo", f"{r_dec[0]:.1f}"),
+        macro("McRatioDecHi", f"{r_dec[-1]:.1f}"),
+        macro("McEightLo", f"{eight[0]:.0f}"),
+        macro("McEightHi", f"{eight[-1]:,.0f}".replace(",", "{,}")),
         macro("McRelSpreadMedian", f"{100 * rel[len(rel) // 2]:.1f}"),
         macro("McRelSpreadMax", f"{100 * rel[-1]:.0f}"),
         macro("McRelSpreadMaxBig", f"{100 * rel_big[-1]:.0f}"),
