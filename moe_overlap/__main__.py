@@ -103,6 +103,8 @@ def cmd_flame_fetch(a):
 
 def cmd_train(a):
     cfg = run_mod.Config.load(a.config, ROOT)
+    if a.models:
+        cfg.flame_models = a.models
     n = run_mod.run_training(cfg, a.out)
     print(f"{n} rows -> {a.out}")
 
@@ -111,6 +113,24 @@ def cmd_baseline(a):
     cfg = run_mod.Config.load(a.config, ROOT)
     n = run_mod.run_baseline(cfg, a.out)
     print(f"{n} rows -> {a.out}")
+
+
+def cmd_multicast(a):
+    import tomllib
+    from . import multicast
+
+    cfg = run_mod.Config.load(a.config, ROOT)
+    with open(a.config, "rb") as f:
+        mc = tomllib.load(f)["multicast"]
+    args = (mc["degrees"], mc["seeds"], mc["tolerances"], ROOT / mc["topology_dir"])
+    if a.models is not None:
+        cfg.models = a.models
+        multicast.run_inference(cfg, Path(f"{a.out_prefix}_inference"), *args, pilot_only=a.pilot_only,
+                                limit=a.limit)
+    if a.flame_models is not None:
+        cfg.flame_models = a.flame_models
+        multicast.run_training(cfg, Path(f"{a.out_prefix}_training"), *args, mc["training_tokens_per_gpu"],
+                               max_tokens=a.max_tokens)
 
 
 def main(argv=None):
@@ -158,12 +178,23 @@ def main(argv=None):
     s = sub.add_parser("train", help="FLAME-MoE training traces: per-layer overlap counts")
     s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
     s.add_argument("--out", type=Path, default=ROOT / "results" / "training_counts.csv")
+    s.add_argument("--models", nargs="+", help="FLAME models (default: those in the config)")
     s.set_defaults(func=cmd_train)
 
     s = sub.add_parser("baseline", help="random-routing reference for the config grid")
     s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
     s.add_argument("--out", type=Path, default=ROOT / "results" / "baseline_counts.csv")
     s.set_defaults(func=cmd_baseline)
+
+    s = sub.add_parser("multicast", help="Steiner multicast trees on expanders and per-link batching")
+    s.add_argument("--config", type=Path, default=ROOT / "configs" / "experiment.toml")
+    s.add_argument("--out-prefix", type=Path, default=ROOT / "results" / "multicast")
+    s.add_argument("--models", nargs="*", help="inference models (omit to skip inference)")
+    s.add_argument("--flame-models", nargs="*", help="FLAME models (omit to skip training)")
+    s.add_argument("--pilot-only", action="store_true")
+    s.add_argument("--limit", type=int, help="inference: at most this many requests per model (smoke tests)")
+    s.add_argument("--max-tokens", type=int, help="training: use only the first N tokens (smoke tests)")
+    s.set_defaults(func=cmd_multicast)
 
     a = p.parse_args(argv)
     a.func(a)

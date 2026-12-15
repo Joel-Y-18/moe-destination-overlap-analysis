@@ -58,7 +58,7 @@ batch_size = [2]
     per = defaultdict(lambda: defaultdict(int))
     for r in got:
         key = (r["phase"], r["n_gpus"])
-        for f in ("tokens", "empty", "tok_within_one", "tok_identical", "tok_one_extra", "pairs", "groups"):
+        for f in ("tokens", "empty", "tok_within_two", "tok_identical", "pairs", "groups"):
             per[key][f] += int(r[f])
     def full_decode_iterations(gen_lengths, slots):
         queue = [d for d in gen_lengths if d > 0]
@@ -72,4 +72,4 @@ batch_size = [2]
     for (phase, g), s in per.items():
         per_layer = (prompt_total // 32) * 32 if phase == "prefill" else full_decode_iterations(gens, 2) * 2
         assert s["tokens"] + s["empty"] == per_layer * 3   # every token counted once per layer
-        assert max(s["tok_identical"], s["tok_one_extra"]) <= s["tok_within_one"] <= s["tokens"]
+        assert s["tok_identical"] <= s["tok_within_two"] <= s["tokens"]

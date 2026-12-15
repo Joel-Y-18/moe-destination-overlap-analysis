@@ -3,6 +3,8 @@ pytest>=8
 # FLAME-MoE training traces (partial parquet reads from Hugging Face)
 pyarrow>=15
 huggingface_hub>=0.30
+# random regular graphs (expanders) for the multicast section; the C part needs gcc
+networkx>=3.0
 # figures for the report
 matplotlib>=3.8
 # optional: faster JSON parsing of the inference trace files

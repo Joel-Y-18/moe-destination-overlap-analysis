@@ -23,8 +23,8 @@ RES = ROOT / "results"
 FIG = ROOT / "report" / "figures"
 TAB = ROOT / "report" / "tables"
 
-COUNTS = ["groups", "tokens", "empty", "dest_sum", "distinct_sets", "tok_identical", "tok_one_extra",
-          "tok_within_one", "pairs", "pairs_identical", "pairs_one_extra"]
+COUNTS = ["groups", "tokens", "empty", "dest_sum", "distinct_sets", "tok_identical", "tok_within_two",
+          "pairs", "pairs_identical", "pairs_within_two"]
 GPUS = [8, 16, 32, 64, 128]
 
 NAME = {"deepseek-r1": "DeepSeek-R1", "qwen3-235b": "Qwen3-235B", "kimi-k2": "Kimi-K2",
@@ -58,8 +58,7 @@ def aggregate(rows: list[dict], keys: tuple[str, ...]) -> dict[tuple, dict]:
     for a in out.values():
         t = a["tokens"]
         a["identical"] = a["tok_identical"] / t if t else float("nan")
-        a["one_extra"] = a["tok_one_extra"] / t if t else float("nan")
-        a["within_one"] = a["tok_within_one"] / t if t else float("nan")
+        a["within_two"] = a["tok_within_two"] / t if t else float("nan")
         a["mean_dest"] = a["dest_sum"] / t if t else float("nan")
         a["empty_share"] = a["empty"] / (t + a["empty"]) if t + a["empty"] else float("nan")
         a["tokens_per_group"] = (t + a["empty"]) / a["groups"] if a["groups"] else float("nan")
@@ -129,19 +128,19 @@ def main() -> None:
     # ---------- summary CSVs ----------
     with open(RES / "summary_inference.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["model", "phase", "group_param", "n_gpus", "tokens", "identical", "one_extra", "within_one",
+        w.writerow(["model", "phase", "group_param", "n_gpus", "tokens", "identical", "within_two",
                     "mean_dest", "empty_share", "layer_min_identical", "layer_max_identical"])
         for (m, ph, p, g), a in sorted(inf.items()):
-            w.writerow([m, ph, p, g, a["tokens"], f"{a['identical']:.4f}", f"{a['one_extra']:.4f}",
-                        f"{a['within_one']:.4f}", f"{a['mean_dest']:.3f}", f"{a['empty_share']:.4f}",
+            w.writerow([m, ph, p, g, a["tokens"], f"{a['identical']:.4f}", f"{a['within_two']:.4f}",
+                        f"{a['mean_dest']:.3f}", f"{a['empty_share']:.4f}",
                         f"{a['layer_min']:.4f}", f"{a['layer_max']:.4f}"])
     with open(RES / "summary_training.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["model", "checkpoint", "group_param", "n_gpus", "tokens", "identical", "one_extra", "within_one",
+        w.writerow(["model", "checkpoint", "group_param", "n_gpus", "tokens", "identical", "within_two",
                     "mean_dest", "empty_share", "layer_min_identical", "layer_max_identical"])
         for (m, it, p, g), a in sorted(trn.items(), key=lambda kv: (kv[0][0], int(kv[0][1]), int(kv[0][2]), int(kv[0][3]))):
-            w.writerow([m, it, p, g, a["tokens"], f"{a['identical']:.4f}", f"{a['one_extra']:.4f}",
-                        f"{a['within_one']:.4f}", f"{a['mean_dest']:.3f}", f"{a['empty_share']:.4f}",
+            w.writerow([m, it, p, g, a["tokens"], f"{a['identical']:.4f}", f"{a['within_two']:.4f}",
+                        f"{a['mean_dest']:.3f}", f"{a['empty_share']:.4f}",
                         f"{a['layer_min']:.4f}", f"{a['layer_max']:.4f}"])
 
     # ---------- Figure 1: shares vs number of GPUs ----------
@@ -150,9 +149,9 @@ def main() -> None:
               ("Training (final checkpoint)\n4,096 tokens / GPU", "trn", "train", 4096)]
     fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.9), sharey=True)
     for col, (title, src, phase, p) in enumerate(panels):
-        for row, key in enumerate(["identical", "one_extra"]):
+        for row, key in enumerate(["identical", "within_two"]):
             ax = axes[row, col]
-            style(ax, ["Tokens with an identical\npartner (%)", "Tokens with a one-extra\npartner (%)"][row]
+            style(ax, ["Tokens with an identical\npartner (%)", "Tokens with a partner\nwithin T = 2 (%)"][row]
                   if col == 0 else None)
             if src == "inf":
                 for m in TOP8:
@@ -181,8 +180,8 @@ def main() -> None:
     # ---------- Figure 2: training dynamics ----------
     G_DYN = 32
     fig, axes = plt.subplots(1, 2, figsize=(6.5, 2.0), sharey=True)
-    for ax, key, lab in zip(axes, ["identical", "one_extra"],
-                            ["Tokens with an identical partner (%)", "Tokens with a one-extra partner (%)"]):
+    for ax, key, lab in zip(axes, ["identical", "within_two"],
+                            ["Tokens with an identical partner (%)", "Tokens with a partner within T = 2 (%)"]):
         for m in TRAIN:
             good = [it for it in iters[m] if (m, it) not in OUTLIERS]
             ax.plot([it / final[m] for it in good], [100 * T(m, it, 4096, G_DYN)[key] for it in good],
@@ -215,11 +214,8 @@ def main() -> None:
     plt.close(fig)
 
     # ---------- Table 1: inference ----------
-    def cell(a, top1=False):
-        if a is None:
-            return "--"
-        # top-1: every set has one GPU, so a one-extra partner is impossible by construction
-        return f"{pct(a['identical'])} / " + ("--" if top1 else pct(a["one_extra"]))
+    def cell(a):
+        return "--" if a is None else f"{pct(a['identical'])} / {pct(a['within_two'])}"
 
     lines = [r"\begin{tabular}{ll" + "r" * len(GPUS) + "}", r"\toprule",
              r"Setting & Model & " + " & ".join(f"{g} GPUs" for g in GPUS) + r" \\", r"\midrule"]
@@ -227,9 +223,9 @@ def main() -> None:
                             ("decode", 256, "Decode, 256 tok/GPU")]:
         for i, m in enumerate(INFER):
             lines.append((label if i == 0 else "") + f" & {NAME[m]} & " +
-                         " & ".join(cell(I(m, phase, p, g), top1=m == "llama4-maverick") for g in GPUS) + r" \\")
+                         " & ".join(cell(I(m, phase, p, g)) for g in GPUS) + r" \\")
         lines.append(r" & \textit{random, top-8} & " + " & ".join(
-            f"{pct(random_top8(p, g, 'identical'))} / {pct(random_top8(p, g, 'one_extra'))}" for g in GPUS) + r" \\")
+            f"{pct(random_top8(p, g, 'identical'))} / {pct(random_top8(p, g, 'within_two'))}" for g in GPUS) + r" \\")
         lines.append(r"\midrule" if phase != "decode" or p != 256 else r"\bottomrule")
     lines.append(r"\end{tabular}")
     (TAB / "inference.tex").write_text("\n".join(lines) + "\n")
@@ -243,7 +239,7 @@ def main() -> None:
             lines.append((f"{p:,} ({p // 2048} seq.)" if i == 0 else "") + f" & {NAME[m]} & " +
                          " & ".join(cell(T(m, final[m], p, g)) for g in gs) + r" \\")
         lines.append(r" & \textit{random} & " + " & ".join(
-            f"{pct(B('flame', p, g)['identical'])} / {pct(B('flame', p, g)['one_extra'])}" for g in gs) + r" \\")
+            f"{pct(B('flame', p, g)['identical'])} / {pct(B('flame', p, g)['within_two'])}" for g in gs) + r" \\")
         lines.append(r"\midrule" if k < 2 else r"\bottomrule")
     lines.append(r"\end{tabular}")
     (TAB / "training.tex").write_text("\n".join(lines) + "\n")
@@ -274,14 +270,14 @@ def main() -> None:
         # inference prefill, 4,096 tokens/GPU, top-8 models
         macro("PreIdentEight", span([a["identical"] for a in pre[8]])),
         macro("PreIdentThirtyTwo", span([a["identical"] for a in pre[32]])),
-        macro("PreExtraThirtyTwo", span([a["one_extra"] for a in pre[32]])),
+        macro("PreTwoThirtyTwo", span([a["within_two"] for a in pre[32]])),
         macro("PreIdentSixtyFour", span([a["identical"] for a in pre[64]])),
-        macro("PreExtraSixtyFour", span([a["one_extra"] for a in pre[64]])),
+        macro("PreTwoSixtyFour", span([a["within_two"] for a in pre[64]])),
         macro("PreIdentOneTwentyEight", span([a["identical"] for a in pre[128]])),
         macro("RandPreIdentEight", low(random_top8(4096, 8, "identical"))),
         macro("RandPreIdentSixteen", low(random_top8(4096, 16, "identical"))),
         macro("RandPreIdentThirtyTwo", low(random_top8(4096, 32, "identical"))),
-        macro("RandPreExtraThirtyTwo", low(random_top8(4096, 32, "one_extra"))),
+        macro("RandPreTwoThirtyTwo", low(random_top8(4096, 32, "within_two"))),
         macro("DeepSeekIdentSixteen", low(I("deepseek-r1", "prefill", 4096, 16)["identical"])),
         macro("DeepSeekDestEight", f"{I('deepseek-r1', 'prefill', 4096, 8)['mean_dest']:.1f}"),
         macro("RandDestEight", f"{B('deepseek-r1', 4096, 8)['mean_dest']:.1f}"),
@@ -289,20 +285,20 @@ def main() -> None:
                                 f"{100 * I('qwen3-235b', 'prefill', 4096, 64)['layer_max']:.0f}"),
         # inference decode
         macro("DecIdentMax", low(max(I(m, "decode", 64, g)["identical"] for m in TOP8 for g in GPUS if g >= 16))),
-        macro("DecExtraMax", low(max(I(m, "decode", 64, g)["one_extra"] for m in TOP8 for g in GPUS if g >= 16))),
+        macro("DecTwoMax", low(max(I(m, "decode", 64, g)["within_two"] for m in TOP8 for g in GPUS if g >= 16))),
         macro("DecBigIdentSixteen", span([I(m, "decode", 256, 16)["identical"] for m in TOP8])),
-        macro("DecBigExtraSixteen", span([I(m, "decode", 256, 16)["one_extra"] for m in TOP8])),
+        macro("DecBigTwoSixteen", span([I(m, "decode", 256, 16)["within_two"] for m in TOP8])),
         macro("LlamaDecIdentOneTwentyEight", low(I("llama4-maverick", "decode", 64, 128)["identical"])),
         macro("RandLlamaDecIdentOneTwentyEight", low(B("llama4-maverick", 64, 128)["identical"])),
         # training, final checkpoint
         macro("TrIdentSixteen", span([a["identical"] for a in tr[16]])),
         macro("TrIdentThirtyTwo", span([a["identical"] for a in tr[32]])),
-        macro("TrExtraThirtyTwo", span([a["one_extra"] for a in tr[32]])),
+        macro("TrTwoThirtyTwo", span([a["within_two"] for a in tr[32]])),
         macro("TrIdentSixtyFour", span([a["identical"] for a in tr[64]])),
-        macro("TrExtraSixtyFour", span([a["one_extra"] for a in tr[64]])),
+        macro("TrTwoSixtyFour", span([a["within_two"] for a in tr[64]])),
         macro("RandTrIdentSixteen", low(B("flame", 4096, 16)["identical"])),
         macro("RandTrIdentThirtyTwo", low(B("flame", 4096, 32)["identical"])),
-        macro("RandTrExtraThirtyTwo", low(B("flame", 4096, 32)["one_extra"])),
+        macro("RandTrTwoThirtyTwo", low(B("flame", 4096, 32)["within_two"])),
         macro("TrBigIdentSixtyFour", span([T(m, final[m], 16384, 64)["identical"] for m in TRAIN])),
         macro("TrSmallIdentSixtyFour", span([T(m, final[m], 2048, 64)["identical"] for m in TRAIN])),
         macro("FlameLayerRange", f"{100 * T('flame-1.7b', final['flame-1.7b'], 4096, 64)['layer_min']:.0f}--"
@@ -311,8 +307,8 @@ def main() -> None:
         macro("DynGpus", G_DYN),
         macro("DynIdentStart", span([T(m, dyn[m][0], 4096, G_DYN)["identical"] for m in TRAIN])),
         macro("DynIdentEnd", span([T(m, final[m], 4096, G_DYN)["identical"] for m in TRAIN])),
-        macro("DynExtraStart", span([T(m, dyn[m][0], 4096, G_DYN)["one_extra"] for m in TRAIN])),
-        macro("DynExtraEnd", span([T(m, final[m], 4096, G_DYN)["one_extra"] for m in TRAIN])),
+        macro("DynTwoStart", span([T(m, dyn[m][0], 4096, G_DYN)["within_two"] for m in TRAIN])),
+        macro("DynTwoEnd", span([T(m, final[m], 4096, G_DYN)["within_two"] for m in TRAIN])),
         macro("OutlierIdent", low(T("flame-1.7b", 3300, 4096, G_DYN)["identical"])),
     ]
     (ROOT / "report" / "numbers.tex").write_text("\n".join(mac) + "\n")

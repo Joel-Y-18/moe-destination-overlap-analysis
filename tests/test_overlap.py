@@ -18,8 +18,19 @@ def test_hand_made_example():
     c = overlap.group_counts(bits)
     assert (c.tokens, c.pairs, c.distinct_sets, c.dest_sum) == (6, 15, 5, 11)
     assert c.pairs_identical == 1   # {0,1}-{0,1}: 0 extras
-    assert c.pairs_one_extra == 3   # {0,1}-{0,1,2} twice, {0,2}-{0,1,2}; {0,1}-{0,2} has 2 extras
-    assert (c.tok_identical, c.tok_one_extra, c.tok_within_one) == (2, 4, 4)
+    # within two: the identical pair, 3 pairs at 1 extra ({0,1}/{0,2} vs {0,1,2}),
+    # and 3 pairs at 2 extras ({0,1}-{0,2} twice, {3}-{4})
+    assert c.pairs_within_two == 7
+    assert (c.tok_identical, c.tok_within_two) == (2, 6)
+    assert c == overlap.brute_force_counts(bits)
+
+
+def test_two_extra_kinds():
+    # {1}-{2}: equal size, one GPU swapped (2 extras); {5,6}-{5,6,7,8}: two GPUs more (2 extras);
+    # {10,11}-{12,13}: 4 extras; every other pair has >= 3.
+    bits = bitsets_from_sets([{1}, {2}, {5, 6}, {5, 6, 7, 8}, {10, 11}, {12, 13}], 16)
+    c = overlap.group_counts(bits)
+    assert (c.pairs_identical, c.pairs_within_two, c.tok_identical, c.tok_within_two) == (0, 2, 0, 4)
     assert c == overlap.brute_force_counts(bits)
 
 
@@ -63,13 +74,13 @@ def test_matches_brute_force_heavy_overlap_across_words(k, exclude):
     bits = overlap.dest_bitsets(experts, placement.contiguous(260, 130), 130, exclude_gpu=exclude)
     fast = overlap.group_counts(bits)
     assert fast == overlap.brute_force_counts(bits)
-    assert fast.pairs_identical > 0 and fast.pairs_one_extra > 0
+    assert fast.pairs_within_two > fast.pairs_identical > 0
     if exclude is not None and k == 2:
         assert fast.empty > 0  # tokens whose experts all sit on the excluded GPU
 
 
 def test_counts_are_additive():
     a = overlap.OverlapCounts(groups=1, tokens=3, pairs=3, pairs_identical=1)
-    b = overlap.OverlapCounts(groups=2, tokens=5, pairs=10, pairs_one_extra=4)
+    b = overlap.OverlapCounts(groups=2, tokens=5, pairs=10, pairs_within_two=4)
     s = a + b
-    assert (s.groups, s.tokens, s.pairs, s.pairs_identical, s.pairs_one_extra) == (3, 8, 13, 1, 4)
+    assert (s.groups, s.tokens, s.pairs, s.pairs_identical, s.pairs_within_two) == (3, 8, 13, 1, 4)

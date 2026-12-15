@@ -32,3 +32,11 @@ data_dir = "data/flame"
 row_group = 0                          # 1,048,576 tokens = 512 sequences of 2,048
 tokens_per_gpu = [4096]                # 2 sequences per GPU, every checkpoint
 final_tokens_per_gpu = [2048, 16384]   # 1 and 8 sequences per GPU, final checkpoint only
+
+[multicast]
+# Steiner-tree multicast on random regular graphs (expanders), GPU i on node i.
+degrees = [4, 8]
+seeds = [0, 1, 2]                 # three graphs per GPU count and degree
+tolerances = [0, 2, 4]            # batch valid when union - intersection of its branch sets <= T
+topology_dir = "topologies"
+training_tokens_per_gpu = 4096    # FLAME final checkpoints

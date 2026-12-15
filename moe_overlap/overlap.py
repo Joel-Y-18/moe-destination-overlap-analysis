@@ -6,18 +6,23 @@ sets A and B on the same source GPU (same layer, same group) differ by
 
     extras(A, B) = |A ∪ B| - |A ∩ B|
 
-* identical:  extras == 0 (A == B)
-* one_extra:  extras == 1, i.e. they overlap on all destinations except one
-  (one set is the other plus one GPU)
+and are within tolerance T when extras(A, B) <= T. Reported:
+
+* identical:   T = 0 (A == B)
+* within_two:  T = 2, which includes identical sets. extras = 1: one set is the
+  other plus one GPU; extras = 2: one set is the other plus two GPUs, or the
+  sets have equal size and differ in one GPU each.
 
 Tokens whose experts all sit on the source GPU have an empty set; they are
 counted in ``empty`` and left out of every other count.
 
-Everything is counted exactly, per token ("has at least one partner of this
-kind in its group") and per unordered token pair, without comparing all pairs:
-sets are hashed together with their deletion signatures (the set minus one
-GPU). A one_extra pair has the smaller set equal to a deletion signature of the
-larger one.
+Everything is counted exactly, per token ("has at least one partner within T
+in its group") and per unordered token pair, without comparing all pairs: sets
+are hashed together with their single and double deletion signatures (the set
+minus one or two GPUs).
+* extras 1:              the smaller set equals a single deletion of the larger
+* extras 2, equal size:  the two sets share one single deletion (A ∩ B)
+* extras 2, sizes differ by two: the smaller set equals a double deletion of the larger
 """
 
 from __future__ import annotations
@@ -51,16 +56,15 @@ def set_sizes(bits: np.ndarray) -> np.ndarray:
 class OverlapCounts:
     """Additive counts: sum them over groups and layers, then take ratios."""
     groups: int = 0
-    tokens: int = 0          # tokens with a non-empty destination set
-    empty: int = 0           # tokens whose experts all sit on the source GPU
-    dest_sum: int = 0        # sum of destination-set sizes; mean set size = dest_sum / tokens
-    distinct_sets: int = 0   # sum over groups of the number of distinct sets
-    tok_identical: int = 0   # tokens with >= 1 partner at 0 extras
-    tok_one_extra: int = 0   # tokens with >= 1 partner at exactly 1 extra
-    tok_within_one: int = 0  # tokens with >= 1 partner at <= 1 extra
+    tokens: int = 0            # tokens with a non-empty destination set
+    empty: int = 0             # tokens whose experts all sit on the source GPU
+    dest_sum: int = 0          # sum of destination-set sizes; mean set size = dest_sum / tokens
+    distinct_sets: int = 0     # sum over groups of the number of distinct sets
+    tok_identical: int = 0     # tokens with >= 1 partner at 0 extras
+    tok_within_two: int = 0    # tokens with >= 1 partner at <= 2 extras
     pairs: int = 0
     pairs_identical: int = 0
-    pairs_one_extra: int = 0
+    pairs_within_two: int = 0
 
     def __add__(self, other: "OverlapCounts") -> "OverlapCounts":
         return OverlapCounts(*(a + b for a, b in zip(self.astuple(), other.astuple())))
@@ -80,6 +84,10 @@ def _unique_rows(rows: np.ndarray):
     return uniq, inv.reshape(-1), counts
 
 
+def _bit(g: np.ndarray) -> np.ndarray:
+    return np.left_shift(np.uint64(1), (g & 63).astype(np.uint64))
+
+
 def group_counts(bits: np.ndarray) -> OverlapCounts:
     """Overlap counts for the tokens of one group at one layer."""
     sizes = set_sizes(bits)
@@ -97,28 +105,68 @@ def group_counts(bits: np.ndarray) -> OverlapCounts:
     D = len(uniq)
     c = counts.astype(np.int64)
     out.distinct_sets = D
-    out.tok_identical = int(c[c >= 2].sum())
     out.pairs_identical = int((c * (c - 1) // 2).sum())
+    out.tok_identical = int(c[c >= 2].sum())
 
-    # Deletion signatures of every distinct set: (owner d, removed GPU g).
+    # Elements of every distinct set, in order: (owner d, GPU g).
     unpacked = np.unpackbits(np.ascontiguousarray(uniq).view(np.uint8).reshape(D, -1), axis=1, bitorder="little")
     d_idx, g = np.nonzero(unpacked)
-    sigs = uniq[d_idx].copy()
-    sigs[np.arange(len(d_idx)), g >> 6] ^= np.left_shift(np.uint64(1), (g & 63).astype(np.uint64))
+    M = len(d_idx)
+    set_size = np.bincount(d_idx, minlength=D)
 
-    # One id space for full sets and signatures.
-    _, inv, _ = _unique_rows(np.concatenate([uniq, sigs]))
-    fid, sid = inv[:D], inv[D:]
+    # Single deletions: set minus one GPU.
+    sig1 = uniq[d_idx].copy()
+    sig1[np.arange(M), g >> 6] ^= _bit(g)
+
+    # Double deletions of sets with >= 3 GPUs: set minus two GPUs.
+    pos = np.arange(M) - np.repeat(np.cumsum(set_size) - set_size, set_size)
+    kmax = int(set_size.max())
+    elems = np.full((D, kmax), -1, dtype=np.int64)
+    elems[d_idx, pos] = g
+    sig2_parts, owner2_parts = [], []
+    for i in range(kmax):
+        for j in range(i + 1, kmax):
+            rows = np.nonzero(set_size > max(j, 2))[0]
+            if not len(rows):
+                continue
+            s = uniq[rows].copy()
+            r = np.arange(len(rows))
+            for col in (i, j):
+                gg = elems[rows, col]
+                s[r, gg >> 6] ^= _bit(gg)
+            sig2_parts.append(s)
+            owner2_parts.append(rows)
+    W = uniq.shape[1]
+    sig2 = np.concatenate(sig2_parts) if sig2_parts else np.zeros((0, W), dtype=np.uint64)
+    owner2 = np.concatenate(owner2_parts) if owner2_parts else np.zeros(0, dtype=np.int64)
+
+    # One id space for full sets and both kinds of signatures.
+    _, inv, _ = _unique_rows(np.concatenate([uniq, sig1, sig2]))
+    fid, sid1, sid2 = inv[:D], inv[D:D + M], inv[D + M:]
     n_ids = int(inv.max()) + 1
+    full_by_id = np.bincount(fid, weights=c, minlength=n_ids)    # tokens whose set has this id
 
-    t_sig = np.bincount(sid, weights=c[d_idx], minlength=n_ids)     # tokens having this signature
-    full_by_id = np.bincount(fid, weights=c, minlength=n_ids)       # tokens whose set has this id
-    sup = t_sig[fid]                                                # tokens with one GPU more
-    sub = np.bincount(d_idx, weights=full_by_id[sid], minlength=D)  # tokens with one GPU less
-    has_one_extra = (sup + sub) > 0
-    out.pairs_one_extra = int(np.rint((c * sub).sum()))
-    out.tok_one_extra = int(c[has_one_extra].sum())
-    out.tok_within_one = int(c[has_one_extra | (c >= 2)].sum())
+    # extras = 1: sets differ by one GPU.
+    t1 = np.bincount(sid1, weights=c[d_idx], minlength=n_ids)    # tokens having this single deletion
+    sup1 = t1[fid]                                               # tokens with one GPU more
+    sub1 = np.bincount(d_idx, weights=full_by_id[sid1], minlength=D)  # tokens with one GPU less
+    pairs_one = (c * sub1).sum()
+
+    # extras = 2, equal size: different sets sharing a single deletion.
+    s2 = np.bincount(sid1, weights=c[d_idx] ** 2, minlength=n_ids)
+    pairs_swap = ((t1 ** 2 - s2) / 2).sum()
+    swap_partner = ((t1[sid1] - c[d_idx]) > 0).astype(np.float64)
+    has_swap = np.bincount(d_idx, weights=swap_partner, minlength=D) > 0
+
+    # extras = 2, sizes differ by two: one set is the other plus two GPUs.
+    t2 = np.bincount(sid2, weights=c[owner2], minlength=n_ids)   # tokens having this double deletion
+    sup2 = t2[fid]
+    sub2 = np.bincount(owner2, weights=full_by_id[sid2], minlength=D)
+    pairs_sub2 = (c * sub2).sum()
+
+    within = (c >= 2) | (sup1 + sub1 > 0) | has_swap | (sup2 + sub2 > 0)
+    out.tok_within_two = int(c[within].sum())
+    out.pairs_within_two = out.pairs_identical + int(np.rint(pairs_one + pairs_swap + pairs_sub2))
     return out
 
 
@@ -130,16 +178,15 @@ def brute_force_counts(bits: np.ndarray) -> OverlapCounts:
     n = len(sets)
     out.tokens, out.dest_sum, out.distinct_sets = n, sum(len(s) for s in sets), len(set(sets))
     out.pairs = n * (n - 1) // 2
-    ident, one = [False] * n, [False] * n
+    ident, within = [False] * n, [False] * n
     for i in range(n):
         for j in range(i + 1, n):
             extras = len(sets[i] | sets[j]) - len(sets[i] & sets[j])
             if extras == 0:
                 out.pairs_identical += 1
                 ident[i] = ident[j] = True
-            elif extras == 1:
-                out.pairs_one_extra += 1
-                one[i] = one[j] = True
-    out.tok_identical, out.tok_one_extra = sum(ident), sum(one)
-    out.tok_within_one = sum(a or b for a, b in zip(ident, one))
+            if extras <= 2:
+                out.pairs_within_two += 1
+                within[i] = within[j] = True
+    out.tok_identical, out.tok_within_two = sum(ident), sum(within)
     return out
